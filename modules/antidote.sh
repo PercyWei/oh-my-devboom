@@ -15,7 +15,7 @@ module_antidote() {
             record_result skipped Antidote "现有目录不完整或与固定版本 $antidote_version 不符，已保留：$antidote_dir" '检查并自行整理现有目录后，重试 antidote 模块。'
             return 2
         fi
-        record_result ready Antidote "$antidote_version，固定提交 ${antidote_commit:0:7}；$antidote_dir"
+        record_result ready Antidote "${antidote_version}，固定提交 ${antidote_commit:0:7}；$antidote_dir"
     fi
     # 清单只初始化一次；已有文件软链接保留当前内容并转为普通文件。
     if [[ ! -e "$plugins" && ! -L "$plugins" ]] || [[ -L "$plugins" && -f "$plugins" ]]; then
@@ -57,7 +57,7 @@ module_antidote() {
             record_result failed Antidote "无法将下载内容部署到 ${antidote_dir}；临时目录：$staging" '检查目录权限和可用磁盘空间。'
             return 1
         }
-        record_result installed Antidote "$antidote_version，固定提交 ${antidote_commit:0:7}；$antidote_dir"
+        record_result installed Antidote "${antidote_version}，固定提交 ${antidote_commit:0:7}；$antidote_dir"
     fi
     staging="$(mktemp "$cache/plugins.XXXXXX")" || {
         record_result failed 'Zsh 插件' "无法在 $cache 创建临时配置文件。" '检查缓存目录权限和可用磁盘空间。'

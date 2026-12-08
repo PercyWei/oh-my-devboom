@@ -58,7 +58,7 @@ exec zsh
 | `powerlevel10k` | 安装主题和配套 gitstatusd |
 | `tools` | 安装所选开发工具 |
 | `dotfiles` | 部署所选 Shell/Git 配置及已就绪组件的接入片段 |
-| `shell` | 将当前账户的默认登录 Shell 设为 Zsh |
+| `shell` | 将当前账户的默认登录 Shell 设为 Zsh，可选 SSH 登录兜底 |
 
 | 工具选择名 | 命令 | 用途 |
 | --- | --- | --- |
@@ -72,21 +72,24 @@ exec zsh
 | `zellij` | `zellij`、`zj` | 终端分屏、标签页与持久会话 |
 | `nvtop` | `nvtop` | GPU 监控，需驱动和设备访问权限 |
 | `jq` | `jq` | JSON 筛选与转换 |
+| `yq` | `yq` | 使用 Mike Farah yq v4 筛选与转换 YAML |
 | `fd` | `fd` | 按文件名、类型等查找文件 |
 | `gh` | `gh` | GitHub 仓库、Issue 和 Pull Request 管理 |
 | [`modelscope-hub`](https://github.com/modelscope/modelscope_hub) | `ms-hub`、`modelscope` | ModelScope 模型、数据集等 Hub 资源管理 |
 | [`huggingface-hub`](https://huggingface.co/docs/huggingface_hub/guides/cli) | `hf` | Hugging Face 模型、数据集和仓库管理 |
 
-工具的别名、补全和快捷键由 `dotfiles` 接入。Debian/Ubuntu 的 `batcat`、`fdfind` 会按需提供为 `bat`、`fd` 别名。NVTOP 在容器中需要暴露 GPU，macOS 仅支持 Apple GPU。
+工具的别名、补全和快捷键由 `dotfiles` 接入。Debian/Ubuntu 的 `batcat`、`fdfind` 会按需提供为 `bat`、`fd` 别名。启用 `bat` 配置片段时，若有 `col` 且 `MANPAGER` 为空，`man` 页面会通过 `bat` 或 `batcat` 显示并高亮。NVTOP 在容器中需要暴露 GPU，macOS 仅支持 Apple GPU。
 
 | 环境 | 软件来源与条件 |
 | --- | --- |
 | Linux | 支持 `apt-get`、`dnf`、`yum`、`pacman`、`zypper`、`apk`；系统包安装需要 root 或 sudo |
 | macOS | 使用 Homebrew；需要普通用户和 Command Line Tools |
 
-root 跳过 Homebrew，Linux 容器不新装 Homebrew。安装和 Zsh 初始化都优先使用 PATH 中的 `brew`，未找到时再搜索标准目录；uv、Zellij 的具体下载方式由安装模块选择。
+root 跳过 Homebrew，Linux 容器不新装 Homebrew。安装和 Zsh 初始化都优先使用 PATH 中的 `brew`，也会搜索标准目录和 `~/.linuxbrew`。Linux 普通用户可设置 `homebrew_user_prefix = true`，在有 glibc 和编译工具的宿主机上将 Homebrew 安装到 `~/.linuxbrew`。安装无需 sudo，保留已有路径。部分软件包可能需要从源码编译。
 
-系统包安装后逐项确认命令路径；未找到命令时报告失败。直接下载的 Zellij 在部署前执行 `--version`，确认二进制可以运行。
+常规软件包按包管理器批量安装，批量安装失败时逐个重试。安装后逐项确认命令路径。`gh` 和 `eza` 在 Linux 上依次尝试系统包管理器、可用的 Homebrew 和固定发布包。发布包适用于 x86_64 和 aarch64，其中 `eza` 的 aarch64 包需要 glibc。
+
+`yq` 优先使用可用的 Homebrew。Linux 上也可复用 Clash 已校验的 yq，或使用相同固定版本和校验值的发布包。macOS 的固定发布包随仓库中对应的 yq 版本提供。直接下载的 Zellij、yq、gh 和 eza 会在部署前校验 SHA-256，并执行 `--version` 检查。
 
 ### Hub 工具
 
@@ -99,7 +102,7 @@ ms-hub login
 hf auth login
 ```
 
-Hub 工具升级使用 `uv tool upgrade modelscope-hub huggingface-hub`。GitHub CLI 使用前运行 `gh auth login`，升级使用原包管理器，安装来源见[官方说明](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)。
+Hub 工具升级使用 `uv tool upgrade modelscope-hub huggingface-hub`。GitHub CLI 使用前运行 `gh auth login`，可通过原包管理器或上游发布包升级。安装来源见[官方说明](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)。
 
 ## 按需安装
 
@@ -110,6 +113,7 @@ Hub 工具升级使用 `uv tool upgrade modelscope-hub huggingface-hub`。GitHub
 | `--modules LIST` | 功能模块 | 覆盖配置文件中的模块选择 |
 | `--tools LIST` | 开发工具 | 配合 `tools` 模块使用 |
 | `--dotfiles LIST` | 配置组件 | 必须启用 `dotfiles` 模块，默认选择全部组件 |
+| `--mirror-profile PROFILE` | 镜像配置 | `direct` 使用上游，`cn` 启用国内镜像 |
 
 三个参数都接受逗号分隔的名称或 `all`。工具安装与配置部署分别选择；`dotfiles` 可接入已安装的工具。
 
@@ -128,7 +132,7 @@ Hub 示例要求已安装 Zsh；全新环境可将模块列表改为 `base,tools
 
 > `--non-interactive` 仅关闭输入提示，**不代表授权远程下载**。直接上游下载需设置 `allow_remote=true` 或传入 `--allow-remote`；未授权时交互确认，非交互跳过。包管理器安装、本地配置部署和已有组件复用不受此限制。Linux 启用 Clash 时，代理未就绪仍会停止后续安装。
 
-授权范围包括 clashctl 及 Mihomo/yq、Homebrew/uv 安装器、Antidote 及插件清单中的插件、Powerlevel10k/gitstatusd、Zellij 发布包。安装前会展示具体来源。
+授权范围包括 clashctl 及 Mihomo/yq、Homebrew/uv 安装器、个人 Linuxbrew 仓库、Antidote 及插件清单中的插件、Powerlevel10k/gitstatusd、Zellij 和 yq 发布包，以及 Linux 的 gh/eza 备用发布包。安装前会展示具体来源。
 
 ### 安装配置文件
 
@@ -139,9 +143,19 @@ Hub 示例要求已安装 Zsh；全新环境可将模块列表改为 `base,tools
 | `[modules]` | 模块开关，使用 `true` / `false` |
 | `[tools]` | 工具开关，仅在 `tools` 模块启用时生效 |
 | `[clash]` | `config_file`：可读本地 YAML 的绝对路径 |
-| `[options]` | 下载授权、冲突策略、GitHub 加速前缀、Git 下载超时 |
+| `[options]` | 下载授权、冲突策略、网络来源、个人 Linuxbrew、SSH 登录兜底 |
 
-指定配置文件会完整替代默认配置，未列出的模块和工具关闭。省略的选项使用 `allow_remote=false`、`conflict=skip`、`github_proxy=`、`git_timeout=600`。值不加引号，不展开 `~` 或 `$HOME`；命令行参数优先于配置文件。
+指定配置文件会完整替代默认配置，未列出的模块和工具关闭。值不加引号，不展开 `~` 或 `$HOME`。命令行参数优先于配置文件。
+
+| `[options]` 键 | 省略时 | 作用 |
+| --- | --- | --- |
+| `allow_remote` | `false` | 授权直接上游下载 |
+| `conflict` | `skip` | 配置冲突时保留原内容，或使用 `backup` 先备份 |
+| `github_proxy` | 空 | GitHub 文件下载和 Git 请求的 HTTPS 加速前缀 |
+| `git_timeout` | `600` | Git 下载超时秒数 |
+| `mirror_profile` | `direct` | `cn` 为 Homebrew 选用 USTC，为 uv 选用 TUNA 和 npmmirror，为 Linux yq 发布包选用 Gitee |
+| `homebrew_user_prefix` | `false` | 设为 `true` 时，Linux 普通用户可在 `~/.linuxbrew` 安装 Homebrew |
+| `shell_ssh_fallback` | `false` | 设为 `true` 时，`chsh` 无法完成后尝试配置 SSH 登录兜底 |
 
 完整参数和模块说明：
 
@@ -159,14 +173,17 @@ bash bootstrap.sh --list-modules
 | 配置 | 默认路径 | 更新方式 |
 | --- | --- | --- |
 | 基础 Zsh 配置 | `~/.zshrc` | 按 `skip` / `backup` 部署 |
+| Zsh 提前初始化（`zshenv`） | `~/.zshenv` | 保留原内容，在文件开头添加交互式 `skip_global_compinit` 设置 |
 | 工具接入片段 | `~/.config/oh-my-devboom/zsh/` | 选中且组件就绪时部署 |
+| Homebrew 镜像（`homebrew`） | `~/.config/homebrew/brew.env` | `cn` 且普通用户的 `brew` 就绪时按冲突策略部署 |
+| uv 镜像（`uv`） | `~/.config/uv/uv.toml` | `cn` 且 `uv` 就绪时按冲突策略部署 |
 | 个人 Zsh 覆盖 | `~/.zshrc.local` | 用户自行创建和维护 |
 | Antidote 插件清单 | `~/.zsh_plugins.txt` | 缺失时初始化，已有内容保留 |
 | Git 通用配置 | `~/.gitconfig` | 按 `skip` / `backup` 部署 |
 | Git 个人配置 | `~/.gitconfig.local` | 用户自行创建和维护 |
 | Powerlevel10k 个人配置 | `~/.p10k.zsh` | 缺失时初始化，已有内容保留 |
 
-设置 `ZDOTDIR` 时，`.zshrc`、`.zshrc.local`、`.zsh_plugins.txt` 和 `.p10k.zsh` 跟随该目录。
+设置 `ZDOTDIR` 时，`.zshrc`、`.zshenv`、`.zshrc.local`、`.zsh_plugins.txt` 和 `.p10k.zsh` 跟随该目录。设置 `XDG_CONFIG_HOME` 时，表中的 `.config` 路径跟随该目录。
 
 ```bash
 # 只更新两个工具的接入片段
@@ -176,7 +193,7 @@ bash bootstrap.sh --non-interactive --modules dotfiles --dotfiles homebrew,huggi
 bash bootstrap.sh --non-interactive --modules dotfiles --conflict backup
 ```
 
-可选配置组件：`zshrc`、`git`、`homebrew`、`clash`、`eza`、`bat`、`fd`、`zellij`、`huggingface-hub`、`fzf`、`zoxide`、`antidote`、`powerlevel10k`。其中 `antidote` 包含插件清单初始化和加载片段，`powerlevel10k` 包含个人配置初始化、即时提示和主题加载片段。
+可选配置组件包括 `zshrc`、`zshenv`、`git`、`homebrew`、`uv`、`clash`、`eza`、`bat`、`fd`、`zellij`、`huggingface-hub`、`fzf`、`zoxide`、`antidote` 和 `powerlevel10k`。其中 `antidote` 包含插件清单初始化和加载片段，`powerlevel10k` 包含个人配置初始化、即时提示和主题加载片段。
 
 已有 `.zshrc` 需要同步加载顺序时，将 `zshrc` 一并选中。
 
@@ -193,7 +210,15 @@ bash bootstrap.sh --non-interactive --modules dotfiles --conflict backup
 
 个人 `.zsh_plugins.txt`、`.p10k.zsh` 只在缺失且组件就绪时初始化，`backup` 也保留已有内容。有效文件软链接会转换为保留内容的普通文件，其他现有路径保持不变。
 
+`.zshenv` 和 Bash 登录配置使用单行增补，保留已有内容并跳过不可读写文件。增补目标、SSH 登录脚本以及镜像配置的部署目标均跳过软链接和非普通文件。若 `.zshenv` 已设置 `skip_global_compinit`，沿用现有设置。新写入的设置仅作用于交互式 Zsh，补全由项目的 `.zshrc` 初始化。
+
 `dotfiles` 不自动删除已有片段；卸载工具后需自行删除对应片段。恢复配置备份时，将摘要中列出的备份文件移回原位置。
+
+### SSH 登录兜底
+
+启用 `shell_ssh_fallback = true` 后，`shell` 模块先尝试 `chsh`。无法完成时，将加载行写入 Bash 会读取的第一个现有文件，按 `~/.bash_profile`、`~/.bash_login`、`~/.profile` 的顺序选择。三个文件都不存在时创建 `~/.profile`。
+
+加载行仅为带终端的交互式 SSH Bash 登录启动 Zsh，并要求 `.zshrc` 可读。脚本使用 `exec zsh -l`，将 `SHELL` 设为该 Zsh 的绝对路径，供 Zellij 等工具继承。远程命令、非交互会话和已切换的会话会跳过该步骤。
 
 ### 个人设置与插件
 
@@ -296,14 +321,16 @@ clashctl status
 | --- | --- |
 | clashctl 源码 | [Gitee 镜像](https://gitee.com/back_door/clashctl)，固定提交 `e38d643`，校验 SHA-256 |
 | Mihomo / yq | [Gitee 组件发布包](https://gitee.com/back_door/clashctl/releases/tag/mihomo-v1.19.33-yq-v4.54.1)，固定 v1.19.33 / v4.54.1，校验 SHA-256；支持 Linux x86_64/aarch64 |
-| Antidote、默认插件、主题和直接下载的发布包 | 固定提交或版本，具体值见[安装模块](modules/)和[插件清单](config/zsh/zsh_plugins.txt) |
+| Antidote、默认插件、主题和直接下载的发布包 | 固定提交或版本，具体值见[安装模块](modules/)、[工具发布包配置](lib/tool_releases.sh)和[插件清单](config/zsh/zsh_plugins.txt) |
 | Homebrew / uv 安装器 | 随上游更新，执行前展示来源和下载脚本路径 |
 
 已有完整 clashctl 安装会复用；首次安装使用已校验归档并跳过 GitHub 版本查询，系统依赖仍走发行版源。
 
 Clash 启用前，项目直接发起的 GitHub 文件下载和 Git 请求默认使用 `https://ghfast.top/`，可通过 `[options] github_proxy` 修改或置空；Git 加速需要 Git 2.31+。Clash 就绪后，本轮停用该加速前缀。
 
-包管理器、上游安装器和 uv 内部下载不受该前缀改写。Hub 工具需要访问 PyPI，缺少 Python 时还可能需要访问 GitHub。日常 Antidote 下载与更新使用当时的网络环境；安装配置中的 `github_proxy`、`git_timeout` 和下载授权仅作用于 bootstrap。
+包管理器、上游安装器和 uv 内部下载不受该前缀改写。`mirror_profile = cn`（或 `--mirror-profile cn`）为 Homebrew 使用 USTC，并为 Hub 工具安装使用 TUNA 的 PyPI 和 npmmirror 的 Python 归档。选中 `uv` 配置组件可将镜像保存到用户级 `uv.toml`，保留项目 `pyproject.toml` 中 `[tool.uv]` 的优先级。安装流程不设置 `UV_CONFIG_FILE`。切换到 `direct` 后，已部署的 `brew.env` 和 `uv.toml` 仍是对应工具的用户配置，可按需自行编辑。
+
+日常 Antidote 下载与更新使用当时的网络环境。安装配置中的 `github_proxy`、`git_timeout` 和下载授权仅作用于 bootstrap。
 
 ## 常见问题
 
@@ -358,9 +385,9 @@ tests/run.sh             # 基础检查
 完整检查需要 Zsh 和 ShellCheck，在仓库目录运行：
 
 ```bash
-git ls-files -z '*.sh' | xargs -0 -n 1 /bin/bash -n
+git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 -n 1 /bin/bash -n
 git ls-files -z '*.zsh' 'config/zsh/zshrc' | xargs -0 -n 1 zsh -n
-git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 shellcheck --severity=warning
 /bin/bash tests/run.sh
 ```
 

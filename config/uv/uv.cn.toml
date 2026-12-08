@@ -1,0 +1,7 @@
+# oh-my-devboom：通过 bootstrap.sh（mirror_profile=cn）部署。
+# 用户级默认配置；不导出 UV_CONFIG_FILE，以保留项目 pyproject.toml 中 [tool.uv] 的优先级。
+python-install-mirror = "https://registry.npmmirror.com/-/binary/python-build-standalone"
+
+[[index]]
+url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
+default = true

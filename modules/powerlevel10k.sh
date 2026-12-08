@@ -120,7 +120,7 @@ module_powerlevel10k() {
             return 1
         fi
         rm -rf -- "$staging"
-        record_result installed gitstatusd "$gitstatus_version，SHA-256 校验通过；$daemon_dir/$daemon"
+        record_result installed gitstatusd "${gitstatus_version}，SHA-256 校验通过；$daemon_dir/$daemon"
     else
         record_result ready gitstatusd "程序已就绪：$daemon_dir/$daemon"
     fi

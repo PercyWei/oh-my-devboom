@@ -38,9 +38,24 @@ resolve_package_command() {
     fi
 }
 
+run_brew() {
+    if [[ "${MIRROR_PROFILE:-direct}" == cn ]]; then
+        NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 HOMEBREW_NO_AUTO_UPDATE=1 \
+            HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+            HOMEBREW_BREW_GIT_REMOTE=https://mirrors.ustc.edu.cn/brew.git \
+            HOMEBREW_CORE_GIT_REMOTE=https://mirrors.ustc.edu.cn/homebrew-core.git \
+            HOMEBREW_API_DOMAIN=https://mirrors.ustc.edu.cn/homebrew-bottles/api \
+            HOMEBREW_ARTIFACT_DOMAIN=https://mirrors.ustc.edu.cn/homebrew-bottles \
+            HOMEBREW_NO_GITHUB_API=1 brew "$@"
+    else
+        NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 HOMEBREW_NO_AUTO_UPDATE=1 \
+            HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew "$@"
+    fi
+}
+
 ensure_packages() {
-    local cmd package executable missing=() commands=() result=0 status=0 index
-    local phase='安装软件包' reason='' action=''
+    local cmd package executable missing=() commands=() result=0 status=0 index retry_status
+    local phase='安装软件包' reason='' action='' state detail
     for cmd in "$@"; do
         case "$cmd" in
             sha256sum|shuf|od|timeout) package=coreutils ;;
@@ -74,7 +89,7 @@ ensure_packages() {
         missing+=("$package")
         commands+=("$cmd")
     done
-    if [ "${#missing[@]}" -eq 0 ]; then return 0; fi
+    [[ "${#missing[@]}" -gt 0 ]] || return 0
     if [ "$PACKAGE_MANAGER" = none ]; then
         result=2
         reason='未找到支持的包管理器。'
@@ -101,8 +116,19 @@ ensure_packages() {
             pacman) run_privileged pacman -S --needed --noconfirm "${missing[@]}" || result=$? ;;
             zypper) run_privileged zypper --non-interactive install "${missing[@]}" || result=$? ;;
             apk) run_privileged apk add "${missing[@]}" || result=$? ;;
-            brew) brew install "${missing[@]}" || result=1 ;;
+            brew) run_brew install "${missing[@]}" || result=1 ;;
         esac
+        if [[ "$result" == 1 && "$phase" == '安装软件包' && "${#commands[@]}" -gt 1 ]]; then
+            log_warn '批量安装未全部成功，回退逐个安装以定位失败项。'
+            for cmd in "${commands[@]}"; do
+                retry_status=0
+                ensure_packages "$cmd" || retry_status=$?
+                if [[ "$retry_status" == 1 || ( "$retry_status" == 2 && "$status" == 0 ) ]]; then
+                    status=$retry_status
+                fi
+            done
+            return "$status"
+        fi
         if [ "$result" -eq 2 ]; then
             if [ "$HAS_SUDO" -eq 0 ]; then
                 reason='当前用户不是 root，且没有 sudo。'
@@ -116,25 +142,37 @@ ensure_packages() {
             action='请查看上方包管理器错误，处理权限、软件源或网络问题后重试本模块。'
         fi
     fi
-    status=$result
     for ((index=0; index<${#missing[@]}; index++)); do
         cmd=${commands[$index]}
         package=${missing[$index]}
-        case "$result" in
-            0)
-                if executable=$(resolve_package_command "$cmd"); then
-                    if [ "${RECORD_PACKAGE_RESULTS:-1}" -eq 1 ]; then
-                        record_result installed "$cmd" "$PACKAGE_MANAGER 软件包 ${package}；命令：$executable"
-                    fi
-                else
-                    record_result failed "$cmd" "$PACKAGE_MANAGER 返回成功，但 PATH 中未找到软件包 $package 对应的命令。" \
-                        '检查软件包内容、命令名称和 PATH 后重试本模块。'
-                    status=1
-                fi
-                ;;
-            2) record_result skipped "$cmd" "${reason}所需软件包：${package}。" "$action" ;;
-            *) record_result failed "$cmd" "${reason}软件包：${package}。" "$action" ;;
-        esac
+        if [[ "$result" == 0 ]] && executable=$(resolve_package_command "$cmd"); then
+            if [[ "${RECORD_PACKAGE_RESULTS:-1}" == 1 ]]; then
+                record_result installed "$cmd" "$PACKAGE_MANAGER 软件包 ${package}；命令：$executable"
+            fi
+            continue
+        fi
+        if [[ "$result" == 2 ]]; then
+            state=skipped
+            detail="${reason}所需软件包：${package}。"
+        else
+            state=failed
+            if [[ "$result" == 0 ]]; then
+                detail="$PACKAGE_MANAGER 返回成功，但 PATH 中未找到软件包 $package 对应的命令。"
+                action='检查软件包内容、命令名称和 PATH 后重试本模块。'
+            else
+                detail="${reason}软件包：${package}。"
+            fi
+        fi
+        if [[ " ${DEFER_PACKAGE_FAILURES:-} " == *" $cmd "* ]]; then
+            log_warn "$detail"
+            continue
+        fi
+        if [[ "$state" == failed ]]; then status=1; elif [[ "$status" == 0 ]]; then status=2; fi
+        if [[ "${RECORD_PACKAGE_RESULTS:-1}" == 1 ]]; then
+            record_result "$state" "$cmd" "$detail" "$action"
+        else
+            log_warn "$detail"
+        fi
     done
     return "$status"
 }

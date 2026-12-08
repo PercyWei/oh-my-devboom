@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 AVAILABLE_MODULES='clash base homebrew antidote powerlevel10k tools dotfiles shell'
-AVAILABLE_TOOLS='uv fzf rg bat eza tree zoxide zellij nvtop jq fd gh modelscope-hub huggingface-hub'
-AVAILABLE_DOTFILES='zshrc git homebrew clash eza bat fd zellij huggingface-hub fzf zoxide antidote powerlevel10k'
+AVAILABLE_TOOLS='uv fzf rg bat eza tree zoxide zellij nvtop jq yq fd gh modelscope-hub huggingface-hub'
+AVAILABLE_DOTFILES='zshrc zshenv git homebrew uv clash eza bat fd zellij huggingface-hub fzf zoxide antidote powerlevel10k'
 
 load_install_config() {
     local file=$1 line section='' key value line_number=0 seen=' '
@@ -14,6 +14,9 @@ load_install_config() {
     GITHUB_PROXY=''
     GIT_TIMEOUT=600
     CLASH_CONFIG_FILE=''
+    MIRROR_PROFILE=direct
+    HOMEBREW_USER_PREFIX=0
+    SHELL_SSH_FALLBACK=0
     if [[ ! -f "$file" || ! -r "$file" ]]; then
         log_error "Cannot read installation config: $file"
         return 1
@@ -58,7 +61,7 @@ load_install_config() {
                 ;;
             options)
                 case "$key" in
-                    allow_remote|conflict|github_proxy|git_timeout) ;;
+                    allow_remote|conflict|github_proxy|git_timeout|mirror_profile|homebrew_user_prefix|shell_ssh_fallback) ;;
                     *) log_error "$file:$line_number: Unknown option: $key"; return 1 ;;
                 esac
                 ;;
@@ -96,13 +99,24 @@ load_install_config() {
                 return 1
             fi
             GIT_TIMEOUT=$value
+        elif [[ "$section:$key" == options:mirror_profile ]]; then
+            case "$value" in
+                direct|cn) MIRROR_PROFILE=$value ;;
+                *) log_error "$file:$line_number: mirror_profile must be direct or cn"; return 1 ;;
+            esac
         else
             case "$value" in
                 true)
                     case "$section" in
                         modules) MODULES="${MODULES:+$MODULES }$key" ;;
                         tools) TOOLS="${TOOLS:+$TOOLS }$key" ;;
-                        options) ALLOW_REMOTE=1 ;;
+                        options)
+                            case "$key" in
+                                allow_remote) ALLOW_REMOTE=1 ;;
+                                homebrew_user_prefix) HOMEBREW_USER_PREFIX=1 ;;
+                                shell_ssh_fallback) SHELL_SSH_FALLBACK=1 ;;
+                            esac
+                            ;;
                     esac
                     ;;
                 false) ;;

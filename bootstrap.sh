@@ -7,6 +7,7 @@ source "$ROOT_DIR/lib/system.sh"
 source "$ROOT_DIR/lib/packages.sh"
 source "$ROOT_DIR/lib/config.sh"
 source "$ROOT_DIR/lib/install_config.sh"
+source "$ROOT_DIR/lib/tool_releases.sh"
 
 usage() {
     cat <<'EOF'
@@ -17,20 +18,23 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
   --config FILE     Installation settings (default: config/default.conf)
   --modules LIST    Override modules: clash,base,homebrew,antidote,powerlevel10k,tools,dotfiles,shell
                     Comma-separated names, or all.
-  --tools LIST      Override tools: uv,fzf,rg,bat,eza,tree,zoxide,zellij,nvtop,jq,fd,gh,
+  --tools LIST      Override tools: uv,fzf,rg,bat,eza,tree,zoxide,zellij,nvtop,jq,yq,fd,gh,
                     modelscope-hub,huggingface-hub (automatically include uv).
                     Comma-separated names, or all. Requires the tools module.
-  --dotfiles LIST   Select configuration components: zshrc,git,homebrew,clash,eza,
+  --dotfiles LIST   Select configuration components: zshrc,zshenv,git,homebrew,uv,clash,eza,
                     bat,fd,zellij,huggingface-hub,fzf,zoxide,antidote,powerlevel10k.
                     Comma-separated names, or all (default). Requires dotfiles.
   --non-interactive Run without prompts; required when stdin is not a terminal
   --allow-remote    Authorize direct upstream downloads and execution:
                     clashctl and its Mihomo/yq components;
-                    Homebrew/uv installers; Antidote, use-omz and Oh My Zsh Git;
+                    Homebrew/uv installers and personal Linuxbrew;
+                    Antidote, use-omz and Oh My Zsh Git;
                     Zsh completions, suggestions and highlighting;
-                    Powerlevel10k theme, gitstatusd and Zellij release binaries.
+                    Powerlevel10k theme and gitstatusd; Zellij and yq release
+                    binaries; gh and eza release fallbacks on Linux.
                     Package-manager installs and local config copies are unaffected.
   --conflict POLICY Override config conflicts: skip or backup before copying
+  --mirror-profile PROFILE  Override mirror profile: direct or cn
   --list-modules    Describe modules and exit
   -h, --help        Show this help and exit
 
@@ -62,12 +66,13 @@ EOF
 
 parse_args() {
     local modules_override='' tools_override='' dotfiles_override='' conflict_override='' remote_override=0
+    local mirror_override=''
     CONFIG_FILE="$ROOT_DIR/config/default.conf"
     INTERACTIVE=1
     ACTION=install
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --config|--modules|--tools|--dotfiles|--conflict)
+            --config|--modules|--tools|--dotfiles|--conflict|--mirror-profile)
                 if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == --* ]]; then
                     log_error "$1 requires a value"; return 1
                 fi
@@ -101,6 +106,9 @@ parse_args() {
                     --conflict)
                         case "$2" in skip|backup) conflict_override=$2 ;; *) log_error "Unknown conflict policy: $2"; return 1 ;; esac
                         ;;
+                    --mirror-profile)
+                        case "$2" in direct|cn) mirror_override=$2 ;; *) log_error "--mirror-profile must be direct or cn: $2"; return 1 ;; esac
+                        ;;
                 esac
                 shift 2
                 ;;
@@ -122,6 +130,7 @@ parse_args() {
         esac
     fi
     [[ -z "$conflict_override" ]] || CONFLICT_POLICY=$conflict_override
+    [[ -z "$mirror_override" ]] || MIRROR_PROFILE=$mirror_override
     [[ "$remote_override" == 0 ]] || ALLOW_REMOTE=1
     case " $TOOLS " in
         *' modelscope-hub '*|*' huggingface-hub '*)
@@ -146,12 +155,22 @@ print_install_plan() {
         case "$module" in
             clash) printf '  clash: clashctl、Mihomo、yq（Linux；配置：%s）\n' "${CLASH_CONFIG_FILE:-未填写 [clash] config_file}" ;;
             base) printf '  base: git、curl、wget、vim、unzip、zsh\n' ;;
-            homebrew) printf '  homebrew: Homebrew（不满足安装条件时跳过）\n' ;;
+            homebrew)
+                printf '  homebrew: Homebrew（不满足安装条件时跳过）\n'
+                if [[ "$HOMEBREW_USER_PREFIX" == 1 ]]; then
+                    printf '    Linux 非 root 宿主机使用个人目录：%s/.linuxbrew\n' "$HOME"
+                fi
+                ;;
             antidote) printf '  antidote: Antidote 与插件清单（按清单准备插件）\n' ;;
             powerlevel10k) printf '  powerlevel10k: Powerlevel10k、gitstatusd\n' ;;
             tools) printf '  tools: %s\n' "${TOOLS:-未选择工具}" ;;
             dotfiles) printf '  dotfiles: %s（按组件就绪情况部署）\n' "$DOTFILES" ;;
-            shell) printf '  shell: 将当前执行账户的默认登录 Shell 设为 Zsh（chsh）\n' ;;
+            shell)
+                printf '  shell: 将当前执行账户的默认登录 Shell 设为 Zsh（chsh）\n'
+                if [[ "$SHELL_SSH_FALLBACK" == 1 ]]; then
+                    printf '    chsh 无法完成时，为符合条件的交互式 SSH Bash 登录配置 Zsh 切换。\n'
+                fi
+                ;;
         esac
     done
     case " $MODULES " in *' tools '*) ;; *) log_info '可选开发工具：未启用 tools 模块。' ;; esac
@@ -167,13 +186,20 @@ print_install_plan() {
         skip) printf '（保留已有文件）\n' ;;
         backup) printf '（备份后部署）\n' ;;
     esac
+    case "$MIRROR_PROFILE" in
+        cn) log_info '镜像配置：国内镜像（USTC / TUNA / npmmirror）' ;;
+        direct) log_info '镜像配置：直连上游' ;;
+    esac
     if [[ -n "$GITHUB_PROXY" ]]; then
         log_info "GitHub 加速前缀：$GITHUB_PROXY"
     else
         log_info 'GitHub 下载：直连。'
     fi
     log_info "Git 下载超时：${GIT_TIMEOUT} 秒"
-    log_info '上游下载授权范围：clashctl 及其 Mihomo/yq 组件；Homebrew/uv 安装脚本；Antidote、use-omz、Oh My Zsh Git 及补全、自动建议、语法高亮插件；Powerlevel10k 主题、gitstatusd 和 Zellij 发布包。'
+    log_info '上游下载授权范围：clashctl 及其 Mihomo/yq 组件；Homebrew/uv 安装脚本；Antidote、use-omz、Oh My Zsh Git 及补全、自动建议、语法高亮插件；Powerlevel10k 主题、gitstatusd、Zellij 和 yq 发布包、Linux 的 gh/eza 备用发布包。'
+    if [[ "$HOMEBREW_USER_PREFIX" == 1 && " $MODULES " == *' homebrew '* ]]; then
+        log_info '个人 Linuxbrew 的仓库克隆也需要上游下载授权。'
+    fi
     if [[ "$ALLOW_REMOTE" == 1 ]]; then
         log_info '上述内容：已授权直接下载并执行或加载。'
     else
@@ -217,8 +243,9 @@ print_install_summary() {
             ready|configured)
                 [[ "${RESULT_LABELS[$item]}" != "${ZDOTDIR:-$HOME}/.zshrc" ]] || zsh_config_ready=1
                 [[ "${RESULT_LABELS[$item]}" != "$HOME/.gitconfig" ]] || git_config_ready=1
-                if [[ "${RESULT_STATES[$item]}" == configured ]]; then
-                    [[ "${RESULT_MODULES[$item]}" != shell ]] || shell_changed=1
+                if [[ "${RESULT_STATES[$item]}" == configured && "${RESULT_MODULES[$item]}" == shell &&
+                    "${RESULT_LABELS[$item]}" == '登录 Shell' ]]; then
+                    shell_changed=1
                 fi
                 ;;
         esac
@@ -311,7 +338,7 @@ print_install_summary() {
         case ",$retry_modules," in
             *,dotfiles,*) printf ' --dotfiles %q' "${DOTFILES// /,}" ;;
         esac
-        printf ' --conflict %q' "$CONFLICT_POLICY"
+        printf ' --conflict %q --mirror-profile %q' "$CONFLICT_POLICY" "$MIRROR_PROFILE"
         [[ "$ALLOW_REMOTE" != 1 ]] || printf ' --allow-remote'
         [[ "$INTERACTIVE" != 0 ]] || printf ' --non-interactive'
         printf '\n'

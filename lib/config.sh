@@ -28,7 +28,7 @@ deploy_config() {
     }
     if ! cp -pL "$copy_source" "$staging"; then
         rm -f "$staging"
-        record_result failed "$destination" "无法复制配置：$copy_source；原目标保持不变。" '请检查文件权限和可用磁盘空间后重试。'
+        record_result failed "$destination" "无法复制配置：${copy_source}；原目标保持不变。" '请检查文件权限和可用磁盘空间后重试。'
         return 1
     fi
     if [ "$migrating" = 0 ] && { [ -e "$destination" ] || [ -L "$destination" ]; }; then
@@ -54,4 +54,73 @@ deploy_config() {
     else
         record_result configured "$destination" "已复制配置：$source_file"
     fi
+}
+
+check_regular_config_target() {
+    local destination=$1 label=$2
+    if [[ -L "$destination" || ( -e "$destination" && ! -f "$destination" ) ]]; then
+        record_result skipped "$label" "保留软链接或非普通文件：$destination"
+        return 2
+    fi
+}
+
+ensure_startup_line() {
+    local destination=$1 line=$2 position=$3 label=$4 match_regex=${5:-}
+    local staging existing=0 separator='' last_line_count detail result=0
+    check_regular_config_target "$destination" "$label" || return $?
+    if [[ -f "$destination" ]]; then
+        if [[ ! -r "$destination" || ! -w "$destination" ]]; then
+            record_result skipped "$label" "保留无法读写的文件：$destination"
+            return 2
+        fi
+        if grep -Fqx -- "$line" "$destination" ||
+           { [[ -n "$match_regex" ]] && grep -Eq -- "$match_regex" "$destination"; }; then
+            record_result ready "$label" "配置行已存在：$destination"
+            return 0
+        fi
+        existing=1
+    elif ! mkdir -p "$(dirname "$destination")"; then
+        record_result failed "$label" "无法创建启动文件的目标目录：$destination"
+        return 1
+    fi
+    staging=$(mktemp "$destination.tmp.XXXXXX") || {
+        record_result failed "$label" "无法创建临时启动文件：$destination"
+        return 1
+    }
+    if [[ "$existing" == 0 ]]; then
+        detail="已创建并写入：$destination"
+        printf '%s\n' "$line" > "$staging" || result=1
+    else
+        detail="已更新：$destination"
+        if ! cp -p "$destination" "$staging"; then
+            result=1
+        elif [[ "$position" == first ]]; then
+            { printf '%s\n' "$line" && cat "$destination"; } > "$staging" || result=1
+        else
+            if [[ -s "$destination" ]]; then
+                last_line_count=$(tail -c 1 "$destination" | wc -l) || result=1
+                if [[ "$last_line_count" -eq 0 ]]; then separator=$'\n'; fi
+            fi
+            if [[ "$result" == 0 ]]; then
+                { cat "$destination" && printf '%s%s\n' "$separator" "$line"; } > "$staging" || result=1
+            fi
+        fi
+    fi
+    if [[ "$result" == 0 ]]; then
+        check_regular_config_target "$destination" "$label" || result=$?
+        if [[ "$result" == 0 && "$existing" == 0 && -e "$destination" ]]; then
+            record_result skipped "$label" "保留新建的文件：$destination"
+            result=2
+        fi
+        if [[ "$result" == 0 ]]; then mv -f "$staging" "$destination" || result=1; fi
+    fi
+    if [[ "$result" == 0 ]]; then
+        record_result configured "$label" "$detail"
+    else
+        rm -f "$staging"
+        if [[ "$result" == 1 ]]; then
+            record_result failed "$label" "无法更新启动文件：$destination"
+        fi
+    fi
+    return "$result"
 }

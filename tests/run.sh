@@ -16,7 +16,7 @@ assert_equal() {
 
 if [[ $# -eq 0 ]]; then
     failures=0
-    for test_case in detection arguments config idempotency packages remote fzf shell shell_login clash; do
+    for test_case in detection arguments config idempotency packages homebrew remote fzf shell shell_login clash pins; do
         if "$BASH_BIN" "$0" "$test_case"; then
             printf 'PASS: %s\n' "$test_case"
         else
@@ -97,7 +97,8 @@ RELEASE
         ;;
     arguments)
         output=$("$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --help)
-        [[ "$output" == *--config* && "$output" == *--modules* && "$output" == *--allow-remote* ]] || fail 'Help documents config, module and remote options'
+        [[ "$output" == *--config* && "$output" == *--modules* && "$output" == *--allow-remote* &&
+            "$output" == *--mirror-profile* && "$output" == *yq* && "$output" == *zshenv* ]] || fail 'Help documents config, module, remote and new selection options'
         output=$("$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --list-modules)
         for module in clash base homebrew antidote powerlevel10k tools dotfiles shell; do
             [[ "$output" == *"$module"* ]] || fail "Missing module in list: $module"
@@ -106,7 +107,9 @@ RELEASE
         source "$REPO_ROOT/bootstrap.sh"
         parse_args --non-interactive
         assert_equal 'clash base homebrew antidote powerlevel10k tools dotfiles shell' "$MODULES" 'Default config enables Clash first and login shell setup last'
-        assert_equal 'uv fzf rg bat eza tree zoxide nvtop jq fd gh zellij modelscope-hub huggingface-hub' "$TOOLS" 'Default tools install uv before its dependent tools'
+        assert_equal 'uv fzf rg bat eza tree zoxide nvtop jq fd gh zellij yq modelscope-hub huggingface-hub' "$TOOLS" 'Default tools include yq and install uv before its dependent tools'
+        assert_equal 'zshrc zshenv git homebrew uv clash eza bat fd zellij huggingface-hub fzf zoxide antidote powerlevel10k' "$AVAILABLE_DOTFILES" 'Available dotfiles include zshenv and uv'
+        assert_equal 'direct|0|0' "$MIRROR_PROFILE|$HOMEBREW_USER_PREFIX|$SHELL_SSH_FALLBACK" 'New options default to direct downloads and opt-in behavior'
         assert_equal 'https://ghfast.top/' "$GITHUB_PROXY" 'Default config selects the GitHub download prefix'
         assert_equal 600 "$GIT_TIMEOUT" 'Default Git download timeout is ten minutes'
         assert_equal '' "$CLASH_CONFIG_FILE" 'Default config requires a user-provided Clash YAML path'
@@ -130,34 +133,45 @@ RELEASE
         assert_equal backup "$CONFLICT_POLICY" 'The final config line is read without a newline'
         assert_equal '' "$GITHUB_PROXY" 'A custom config without github_proxy uses direct downloads'
         output=$(print_install_plan "$AVAILABLE_MODULES")
-        [[ "$output" == *"$config_file"* && "$output" == *'  tools: jq'* ]] || fail 'Plan omits config source or selected tools'
+        [[ "$output" == *"$config_file"* && "$output" == *'  tools: jq'* && "$output" == *直连上游* ]] || fail 'Plan omits config source, selected tools or direct profile'
         parse_args --modules dotfiles --tools fd --allow-remote --conflict skip --config "$config_file" --non-interactive
         assert_equal 'dotfiles|fd|1|skip' "$MODULES|$TOOLS|$ALLOW_REMOTE|$CONFLICT_POLICY" 'CLI overrides config when placed before --config'
         parse_args --config "$config_file" --modules dotfiles --tools fd --allow-remote --conflict skip --non-interactive
         assert_equal 'dotfiles|fd|1|skip' "$MODULES|$TOOLS|$ALLOW_REMOTE|$CONFLICT_POLICY" 'CLI overrides config when placed after --config'
 
-        printf '[options]\nallow_remote=true\nconflict=backup\ngithub_proxy=https://proxy.example:8443/prefix/\ngit_timeout=900\n[clash]\nconfig_file = %s/my proxy.yaml\n' "$TEST_ROOT" > "$TEST_ROOT/options.conf"
+        printf '[options]\nallow_remote=true\nconflict=backup\ngithub_proxy=https://proxy.example:8443/prefix/\ngit_timeout=900\nmirror_profile=cn\nhomebrew_user_prefix=true\nshell_ssh_fallback=true\n[clash]\nconfig_file = %s/my proxy.yaml\n' "$TEST_ROOT" > "$TEST_ROOT/options.conf"
         parse_args --config "$TEST_ROOT/options.conf" --non-interactive
         assert_equal '||1|backup' "$MODULES|$TOOLS|$ALLOW_REMOTE|$CONFLICT_POLICY" 'Omitted module and tool selections stay empty'
         assert_equal 'https://proxy.example:8443/prefix/' "$GITHUB_PROXY" 'A custom HTTPS prefix may include a port and path'
         assert_equal 900 "$GIT_TIMEOUT" 'Config can change the Git download timeout'
         assert_equal "$TEST_ROOT/my proxy.yaml" "$CLASH_CONFIG_FILE" 'Clash accepts an absolute YAML path containing spaces'
+        assert_equal 'cn|1|1' "$MIRROR_PROFILE|$HOMEBREW_USER_PREFIX|$SHELL_SSH_FALLBACK" 'Config enables mirrors, personal Homebrew and SSH login fallback'
+        parse_args --config "$TEST_ROOT/options.conf" --modules homebrew,shell --non-interactive
+        output=$(print_install_plan "$AVAILABLE_MODULES")
+        [[ "$output" == *'国内镜像（USTC / TUNA / npmmirror）'* && "$output" == *"$HOME/.linuxbrew"* &&
+            "$output" == *'交互式 SSH Bash'* && "$output" == *'Linux 的 gh/eza'* ]] || fail 'Plan omits mirror or opted-in Homebrew and SSH behavior'
+        parse_args --mirror-profile direct --config "$TEST_ROOT/options.conf" --non-interactive
+        assert_equal 'direct|1|1' "$MIRROR_PROFILE|$HOMEBREW_USER_PREFIX|$SHELL_SSH_FALLBACK" 'CLI mirror profile overrides config without changing booleans'
         : > "$TEST_ROOT/empty.conf"
         parse_args --config "$TEST_ROOT/empty.conf" --non-interactive
         assert_equal '||0|skip' "$MODULES|$TOOLS|$ALLOW_REMOTE|$CONFLICT_POLICY" 'Loading another config resets selections and safe options'
         assert_equal '' "$GITHUB_PROXY" 'Loading another config resets the GitHub prefix'
         assert_equal 600 "$GIT_TIMEOUT" 'Loading another config resets the Git download timeout'
         assert_equal '' "$CLASH_CONFIG_FILE" 'Loading another config resets the Clash YAML path'
+        assert_equal 'direct|0|0' "$MIRROR_PROFILE|$HOMEBREW_USER_PREFIX|$SHELL_SSH_FALLBACK" 'Loading another config resets mirror and opt-in settings'
         printf '[options]\ngithub_proxy=\n[clash]\nconfig_file=\n' > "$TEST_ROOT/direct.conf"
         parse_args --config "$TEST_ROOT/direct.conf" --non-interactive
         assert_equal '' "$GITHUB_PROXY" 'An explicit empty prefix selects direct downloads'
         assert_equal '' "$CLASH_CONFIG_FILE" 'An explicit empty Clash YAML path is accepted by the parser'
+        parse_args --config "$TEST_ROOT/direct.conf" --mirror-profile cn --non-interactive
+        assert_equal cn "$MIRROR_PROFILE" 'CLI selects the cn profile'
         output=$("$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --config "$TEST_ROOT/empty.conf" --non-interactive)
         [[ "$output" == *'未选择安装模块'* ]] || fail 'An empty config should complete without installation'
 
         for contents in '[unknown]' '[modules]\nunknown=true' '[tools]\nfzf=true\nfzf=false' \
             '[modules]\nbase=yes' '[options]\nconflict=replace' '[modules]\nbase' '[modules]\nbase="true"' \
             '[options]\ngit_timeout=0' '[options]\ngit_timeout=-1' '[options]\ngit_timeout=1.5' '[options]\ngit_timeout=' \
+            '[options]\nmirror_profile=unknown' '[options]\nhomebrew_user_prefix=1' '[options]\nshell_ssh_fallback=yes' \
             '[clash]\nunknown=true' '[clash]\nconfig_file=relative.yaml' '[clash]\nconfig_file=~/clash.yaml' \
             '[clash]\nconfig_file=/a.yaml\nconfig_file=/b.yaml'; do
             printf '%b\n' "$contents" > "$TEST_ROOT/invalid.conf"
@@ -173,7 +187,7 @@ RELEASE
                 fail "Invalid GitHub prefix was accepted: $prefix"
             fi
         done
-        printf '[modules]\nbase=$(touch "%s")\n' "$TEST_ROOT/config-executed" > "$TEST_ROOT/invalid.conf"
+        printf '[modules]\nbase=$%s\n' "(touch \"$TEST_ROOT/config-executed\")" > "$TEST_ROOT/invalid.conf"
         if "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --config "$TEST_ROOT/invalid.conf" --modules dotfiles --non-interactive > "$TEST_ROOT/output" 2>&1; then
             fail 'Executable config content was accepted'
         fi
@@ -203,6 +217,10 @@ RELEASE
         fi
         if "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --config > "$TEST_ROOT/output" 2>&1; then
             fail 'Missing config path was accepted'
+        fi
+        if parse_args --mirror-profile > "$TEST_ROOT/output" 2>&1 ||
+            parse_args --mirror-profile unknown > "$TEST_ROOT/output" 2>&1; then
+            fail 'Missing or invalid mirror profile was accepted'
         fi
         if "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --modules dotfiles < /dev/null > "$TEST_ROOT/output" 2>&1; then
             fail 'Non-interactive execution without --non-interactive was accepted'
@@ -253,6 +271,30 @@ RELEASE
         deploy_config "$TEST_ROOT/source" "$HOME/dangling" || status=$?
         assert_equal 2 "$status" 'Dangling symlink is treated as a conflict'
         assert_equal "$TEST_ROOT/missing" "$(readlink "$HOME/dangling")" 'Dangling symlink was preserved'
+
+        startup="$HOME/startup/profile"
+        ensure_startup_line "$startup" 'created=1' last startup
+        printf 'created=1\n' > "$TEST_ROOT/expected"
+        cmp -s "$TEST_ROOT/expected" "$startup" || fail 'Startup creation writes one terminated line'
+        ensure_startup_line "$startup" 'first=1' first startup
+        ensure_startup_line "$startup" 'last=1' last startup
+        ensure_startup_line "$startup" 'last=1' last startup
+        ensure_startup_line "$startup" 'created=0' first startup '(^|[[:space:];])created='
+        printf 'first=1\ncreated=1\nlast=1\n' > "$TEST_ROOT/expected"
+        cmp -s "$TEST_ROOT/expected" "$startup" || fail 'Startup insertion preserves order and duplicate detection'
+        printf 'existing=1' > "$startup"
+        ensure_startup_line "$startup" 'last=1' last startup
+        printf 'existing=1\nlast=1\n' > "$TEST_ROOT/expected"
+        cmp -s "$TEST_ROOT/expected" "$startup" || fail 'Appending separates an unterminated startup line'
+        ln -s "$startup" "$HOME/startup/symlink"
+        mkdir "$HOME/startup/directory"
+        for destination in "$HOME/startup/symlink" "$HOME/dangling" "$HOME/startup/directory"; do
+            status=0
+            ensure_startup_line "$destination" 'do_not_add=1' first startup || status=$?
+            assert_equal 2 "$status" 'Startup edits skip symlinks and non-regular destinations'
+        done
+        [[ -L "$HOME/startup/symlink" && -L "$HOME/dangling" && -d "$HOME/startup/directory" ]] || fail 'Startup conflict changed the destination type'
+        cmp -s "$TEST_ROOT/expected" "$startup" || fail 'Startup edit followed a symlink'
         ;;
     idempotency)
         source "$REPO_ROOT/lib/common.sh"
@@ -278,6 +320,7 @@ RELEASE
         "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --modules dotfiles --non-interactive > "$TEST_ROOT/first-run.log" 2>&1 || { cat "$TEST_ROOT/first-run.log" >&2; fail 'First dotfiles run failed'; }
         "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --modules dotfiles --non-interactive > "$TEST_ROOT/second-run.log" 2>&1 || { cat "$TEST_ROOT/second-run.log" >&2; fail 'Second dotfiles run failed'; }
         [[ -f "$HOME/.zshrc" && ! -L "$HOME/.zshrc" ]] || fail 'Dotfiles module did not copy .zshrc'
+        assert_equal 1 "$(grep -c 'skip_global_compinit=1' "$HOME/.zshenv")" 'Dotfiles prepends one zshenv line across repeated runs'
         [[ -f "$HOME/.gitconfig" && ! -L "$HOME/.gitconfig" ]] || fail 'Dotfiles module did not copy .gitconfig'
         [[ -f "$HOME/.p10k.zsh" && ! -L "$HOME/.p10k.zsh" ]] || fail 'Dotfiles module did not copy .p10k.zsh'
         cmp -s "$REPO_ROOT/config/powerlevel10k/p10k.zsh" "$HOME/.p10k.zsh" || fail 'Powerlevel10k preset differs from source'
@@ -285,9 +328,12 @@ RELEASE
 
         export ZDOTDIR="$HOME/custom-zsh"
         mkdir -p "$ZDOTDIR"
+        printf 'personal_setting=enabled\n' > "$ZDOTDIR/.zshenv"
         printf 'personal prompt\n' > "$ZDOTDIR/.p10k.zsh"
         "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --modules dotfiles --non-interactive > "$TEST_ROOT/skip-run.log" 2>&1 || { cat "$TEST_ROOT/skip-run.log" >&2; fail 'Dotfiles skip run failed'; }
         [[ -f "$ZDOTDIR/.zshrc" && ! -L "$ZDOTDIR/.zshrc" ]] || fail 'Dotfiles module did not respect ZDOTDIR for .zshrc'
+        [[ "$(head -n 1 "$ZDOTDIR/.zshenv")" == *skip_global_compinit=1* ]] || fail 'Dotfiles did not prepend to the existing ZDOTDIR .zshenv'
+        assert_equal 'personal_setting=enabled' "$(tail -n 1 "$ZDOTDIR/.zshenv")" 'Dotfiles keeps user zshenv content'
         [[ ! -L "$ZDOTDIR/.p10k.zsh" ]] || fail 'Default skip policy replaced a personal Powerlevel10k preset'
         assert_equal 'personal prompt' "$(cat "$ZDOTDIR/.p10k.zsh")" 'Skipped Powerlevel10k preset is preserved'
         "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --modules dotfiles --non-interactive --conflict backup > "$TEST_ROOT/backup-run.log" 2>&1 || { cat "$TEST_ROOT/backup-run.log" >&2; fail 'Dotfiles backup run failed'; }
@@ -296,6 +342,32 @@ RELEASE
         assert_equal 'personal prompt' "$(cat "$ZDOTDIR/.p10k.zsh")" 'Backup policy preserves the user-maintained Powerlevel10k preset'
         backups=("$ZDOTDIR/.p10k.zsh.backup."*)
         assert_equal 0 "${#backups[@]}" 'User-maintained Powerlevel10k preset needs no backup'
+
+        ROOT_DIR=$REPO_ROOT OS=linux ARCH=x86_64 USER_ID=4242 DOTFILES='homebrew uv bat'
+        source "$REPO_ROOT/modules/dotfiles.sh"
+        available='brew uv bat'
+        have() { [[ " $available " == *" $1 "* ]]; }
+        MIRROR_PROFILE=direct
+        module_dotfiles
+        [[ -f "$XDG_CONFIG_HOME/oh-my-devboom/zsh/bat.zsh" ]] || fail 'Dotfiles deploys the MANPAGER fragment for native bat'
+        [[ ! -e "$XDG_CONFIG_HOME/homebrew/brew.env" && ! -e "$XDG_CONFIG_HOME/uv/uv.toml" ]] || fail 'Direct profile deployed mirror configuration'
+        MIRROR_PROFILE=cn
+        available=''
+        module_dotfiles
+        [[ ! -e "$XDG_CONFIG_HOME/homebrew/brew.env" && ! -e "$XDG_CONFIG_HOME/uv/uv.toml" ]] || fail 'Mirror config deployed without matching tools'
+        available='brew uv'
+        USER_ID=0
+        module_dotfiles
+        [[ ! -e "$XDG_CONFIG_HOME/homebrew/brew.env" ]] || fail 'Root received a Homebrew mirror config'
+        cmp -s "$REPO_ROOT/config/uv/uv.cn.toml" "$XDG_CONFIG_HOME/uv/uv.toml" || fail 'cn profile did not copy uv.toml'
+        USER_ID=4242
+        module_dotfiles
+        module_dotfiles
+        cmp -s "$REPO_ROOT/config/homebrew/brew.cn.env" "$XDG_CONFIG_HOME/homebrew/brew.env" || fail 'cn profile did not copy brew.env'
+        MIRROR_PROFILE=direct
+        module_dotfiles
+        cmp -s "$REPO_ROOT/config/uv/uv.cn.toml" "$XDG_CONFIG_HOME/uv/uv.toml" || fail 'Switching profiles changed existing uv config'
+        cmp -s "$REPO_ROOT/config/homebrew/brew.cn.env" "$XDG_CONFIG_HOME/homebrew/brew.env" || fail 'Switching profiles changed existing Homebrew config'
         ;;
     packages)
         source "$REPO_ROOT/lib/common.sh"
@@ -306,8 +378,10 @@ RELEASE
             printf '#!/bin/sh\nexit 99\n' > "$TEST_ROOT/bin/$fixture_command"
             chmod +x "$TEST_ROOT/bin/$fixture_command"
         done
+        package_exit=0
         apt-get() {
             local fixture_package fixture_command
+            if [[ "$package_exit" != 0 ]]; then return "$package_exit"; fi
             printf '%s\n' "apt-get $*" >> "$TEST_ROOT/packages.log"
             if [[ "$1" == install ]]; then
                 for fixture_package in "${@:3}"; do
@@ -365,7 +439,6 @@ RELEASE
         assert_equal "$expected" "$(cat "$TEST_ROOT/packages.log")" 'RPM managers map fd to fd-find and preserve jq'
 
         PACKAGE_MANAGER=apt-get
-        apt-get() { return "$package_exit"; }
         for package_exit in 100 2; do
             status=0
             ensure_packages zoxide || status=$?
@@ -375,12 +448,6 @@ RELEASE
         status=0
         ensure_packages zoxide || status=$?
         assert_equal 1 "$status" 'Package index refresh failure is not a skip'
-
-        source "$REPO_ROOT/modules/tools.sh"
-        ensure_packages() { fail 'Tools module tried to install an available fdfind command'; }
-        available=fdfind
-        TOOLS=fd
-        module_tools
 
         # sudo receives only the proxy variables owned by the Clash module.
         sudo() { printf '%s\n' "$*" >> "$TEST_ROOT/sudo.log"; }
@@ -403,6 +470,390 @@ RELEASE
         CLASH_PROXY_ACTIVE=0
         run_privileged printf fixture
         assert_equal "$(printf '%s\n' '-n true' '-n printf fixture')" "$(cat "$TEST_ROOT/sudo.log")" 'Inactive Clash leaves the existing sudo invocation unchanged'
+
+        ROOT_DIR=$REPO_ROOT OS=linux ARCH=x86_64
+        source "$ROOT_DIR/modules/tools.sh"
+        (
+            USER_ID=0 HAS_SUDO=0 PACKAGE_MANAGER=apt-get PACKAGES_REFRESHED=0
+            available=fdfind
+            TOOLS=fd
+            module_tools
+            apt-get() {
+                printf '%s\n' "$*" >> "$TEST_ROOT/batch.log"
+                case "$*" in
+                    'update') ;;
+                    'install -y ripgrep jq') [[ "$batch_failure" == 0 ]] || return 100; available='rg jq' ;;
+                    'install -y ripgrep') available=rg ;;
+                    'install -y jq') return 100 ;;
+                    *) fail "Unexpected batch APT invocation: $*" ;;
+                esac
+            }
+            TOOLS='rg jq'
+            batch_failure=0
+            module_tools
+            assert_equal "$(printf 'update\ninstall -y ripgrep jq')" "$(cat "$TEST_ROOT/batch.log")" 'Tools module installs regular Linux packages in one batch'
+            : > "$TEST_ROOT/batch.log"
+            available='' PACKAGES_REFRESHED=0 batch_failure=1
+            status=0
+            module_tools || status=$?
+            assert_equal 1 "$status" 'Batch fallback preserves individual package failure'
+            assert_equal "$(printf 'update\ninstall -y ripgrep jq\ninstall -y ripgrep\ninstall -y jq')" "$(cat "$TEST_ROOT/batch.log")" 'Batch failure retries both packages without refreshing twice'
+            USER_ID=4242 available=''
+            status=0
+            module_tools || status=$?
+            assert_equal 2 "$status" 'Unavailable privilege skips the batch'
+            assert_equal 4 "$(wc -l < "$TEST_ROOT/batch.log" | tr -d ' ')" 'Skipped batch never runs the package manager'
+        )
+
+        (
+            USER_ID=4242 PACKAGE_MANAGER=brew
+            available=brew
+            unset HOMEBREW_BREW_GIT_REMOTE HOMEBREW_CORE_GIT_REMOTE HOMEBREW_API_DOMAIN HOMEBREW_ARTIFACT_DOMAIN HOMEBREW_NO_GITHUB_API
+            brew() {
+                assert_equal 'install ripgrep jq' "$*" 'Brew batches commands with package name translation'
+                assert_equal '1|1|1|1|1' "$NONINTERACTIVE|$HOMEBREW_NO_ASK|$HOMEBREW_NO_AUTO_UPDATE|$HOMEBREW_NO_ENV_HINTS|$HOMEBREW_NO_INSTALL_CLEANUP" 'Brew install is non-interactive without auto-update and cleanup'
+                if [[ "$MIRROR_PROFILE" == cn ]]; then
+                    assert_equal https://mirrors.ustc.edu.cn/brew.git "$HOMEBREW_BREW_GIT_REMOTE" 'Brew uses the USTC brew mirror'
+                    assert_equal https://mirrors.ustc.edu.cn/homebrew-core.git "$HOMEBREW_CORE_GIT_REMOTE" 'Brew uses the USTC core mirror'
+                    assert_equal https://mirrors.ustc.edu.cn/homebrew-bottles/api "$HOMEBREW_API_DOMAIN" 'Brew uses the USTC API mirror'
+                    assert_equal https://mirrors.ustc.edu.cn/homebrew-bottles "$HOMEBREW_ARTIFACT_DOMAIN" 'Brew uses the USTC artifact mirror'
+                    assert_equal 1 "$HOMEBREW_NO_GITHUB_API" 'Brew disables GitHub API for cn'
+                else
+                    [[ -z "${HOMEBREW_API_DOMAIN+x}" && -z "${HOMEBREW_NO_GITHUB_API+x}" ]] || fail 'Direct brew used mirrors'
+                fi
+                available='brew rg jq'
+                printf '%s\n' "$MIRROR_PROFILE" >> "$TEST_ROOT/brew.log"
+            }
+            TOOLS='rg jq'
+            for MIRROR_PROFILE in direct cn; do
+                available=brew
+                module_tools
+            done
+            assert_equal "$(printf 'direct\ncn')" "$(cat "$TEST_ROOT/brew.log")" 'Each profile called brew once'
+        )
+
+        (
+            unset UV_TOOL_BIN_DIR UV_DEFAULT_INDEX UV_PYTHON_INSTALL_MIRROR UV_CONFIG_FILE
+            uv() {
+                assert_equal "tool install --python >=3.10 $tool_name" "$*" 'Hub tools use the supported Python range'
+                assert_equal "$HOME/.local/bin" "$UV_TOOL_BIN_DIR" 'Hub commands use the user binary directory'
+                [[ -z "${UV_CONFIG_FILE+x}" ]] || fail 'uv received an explicit UV_CONFIG_FILE'
+                if [[ "$MIRROR_PROFILE" == cn ]]; then
+                    assert_equal https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple "$UV_DEFAULT_INDEX" 'uv uses the TUNA index'
+                    assert_equal https://registry.npmmirror.com/-/binary/python-build-standalone "$UV_PYTHON_INSTALL_MIRROR" 'uv uses the npmmirror Python builds'
+                else
+                    [[ -z "${UV_DEFAULT_INDEX+x}" && -z "${UV_PYTHON_INSTALL_MIRROR+x}" ]] || fail 'Direct uv tool install used mirrors'
+                fi
+            }
+            for MIRROR_PROFILE in direct cn; do
+                for tool_name in modelscope-hub huggingface-hub; do
+                    run_uv_tool_install "$tool_name"
+                done
+            done
+            [[ -z "${UV_CONFIG_FILE+x}" && -z "${UV_DEFAULT_INDEX+x}" && -z "${UV_PYTHON_INSTALL_MIRROR+x}" ]] || fail 'uv mirror settings leaked beyond installation'
+        )
+
+        (
+            USER_ID=4242 PACKAGE_MANAGER=apt-get PACKAGES_REFRESHED=1 ALLOW_REMOTE=1
+            export PATH="$HOME/.local/bin:$PATH"
+            export RELEASE_SMOKE_FAILURE="$TEST_ROOT/release-smoke-failure"
+            have() {
+                case "$1" in
+                    gh|eza) [[ -x "$HOME/.local/bin/$1" ]] ;;
+                    jq) [[ "${release_jq_available:-0}" == 1 ]] ;;
+                    brew) [[ "$brew_available" == 1 ]] ;;
+                    sha256sum) return 0 ;;
+                    *) command -v "$1" >/dev/null 2>&1 ;;
+                esac
+            }
+            run_privileged() { "$@" || return 1; }
+            install_fixture_package() {
+                printf '%s %s\n' "$1" "$2" >> "$TEST_ROOT/fallback.log"
+                if [[ "$1" != "$successful_manager" ]]; then return 1; fi
+                cp "$TEST_ROOT/release-fixture" "$HOME/.local/bin/$2"
+            }
+            apt-get() {
+                assert_equal "install -y $release_tool" "$*" 'APT tries the release tool package first'
+                install_fixture_package apt-get "$3"
+            }
+            brew() {
+                if [[ "${release_brew_batch:-0}" == 1 ]]; then
+                    printf '%s\n' "$*" >> "$TEST_ROOT/fallback.log"
+                    if [[ "$*" != 'install jq' ]]; then return 1; fi
+                    release_jq_available=1
+                    return 0
+                fi
+                assert_equal "install $release_tool" "$*" 'Homebrew tries the release tool formula second'
+                install_fixture_package brew "$2"
+            }
+            download_file() {
+                assert_equal "$release_url" "$1" 'Release fallback requests the pinned archive'
+                assert_equal 1800 "$3" 'Release download uses the bounded timeout'
+                printf 'download\n' >> "$TEST_ROOT/fallback.log"
+                cp "$TEST_ROOT/release.tar.gz" "$2"
+            }
+            sha256sum() {
+                cmp -s "$TEST_ROOT/release.tar.gz" "$1" || return 1
+                printf '%s  %s\n' "$release_checksum" "$1"
+            }
+            mkdir -p "$HOME/.local/bin"
+            cat > "$TEST_ROOT/release-fixture" <<'RELEASE'
+#!/bin/sh
+[ "$1" = --version ] && [ ! -e "$RELEASE_SMOKE_FAILURE" ] || exit 1
+printf '%s\n' 'release fixture'
+RELEASE
+            chmod +x "$TEST_ROOT/release-fixture"
+            for release_tool in gh eza; do
+                case "$release_tool" in
+                    gh)
+                        member=gh_2.106.1_linux_amd64/bin/gh
+                        release_url=https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz
+                        pinned_checksum=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+                        ;;
+                    eza)
+                        member=eza
+                        release_url=https://github.com/eza-community/eza/releases/download/v0.23.5/eza_x86_64-unknown-linux-musl.tar.gz
+                        pinned_checksum=e06eebab74b73d6b7d51a796a353824b001bea82df077706382e100815d28904
+                        ;;
+                esac
+                mkdir -p "$TEST_ROOT/archive/$(dirname "$member")"
+                cp "$TEST_ROOT/release-fixture" "$TEST_ROOT/archive/$member"
+                tar -czf "$TEST_ROOT/release.tar.gz" -C "$TEST_ROOT/archive" "./$member"
+                brew_available=1
+                for successful_manager in apt-get brew release; do
+                    : > "$TEST_ROOT/fallback.log"
+                    release_checksum=$pinned_checksum
+                    "install_${release_tool}_with_fallback"
+                    expected="apt-get $release_tool"
+                    if [[ "$successful_manager" != apt-get ]]; then expected+=$'\n'"brew $release_tool"; fi
+                    if [[ "$successful_manager" == release ]]; then expected+=$'\ndownload'; fi
+                    assert_equal "$expected" "$(cat "$TEST_ROOT/fallback.log")" "$release_tool tries system, Homebrew and release in order"
+                    assert_equal 'release fixture' "$("$HOME/.local/bin/$release_tool" --version)" "$release_tool publishes the executable"
+                    rm "$HOME/.local/bin/$release_tool"
+                done
+
+                successful_manager=release
+                release_checksum=$(printf '%064d' 0)
+                status=0
+                "install_${release_tool}_with_fallback" || status=$?
+                assert_equal 1 "$status" "An incorrect $release_tool checksum fails"
+                [[ ! -e "$HOME/.local/bin/$release_tool" ]] || fail "Invalid $release_tool archive published a binary"
+                release_checksum=$pinned_checksum
+                : > "$RELEASE_SMOKE_FAILURE"
+                status=0
+                "install_${release_tool}_with_fallback" || status=$?
+                assert_equal 1 "$status" "A verified $release_tool binary that fails --version is rejected"
+                [[ ! -e "$HOME/.local/bin/$release_tool" ]] || fail "Failed $release_tool smoke test published a binary"
+                rm "$RELEASE_SMOKE_FAILURE"
+                : > "$TEST_ROOT/fallback.log"
+                ALLOW_REMOTE=0
+                status=0
+                "install_${release_tool}_with_fallback" || status=$?
+                assert_equal 2 "$status" "Unauthorized $release_tool download is skipped"
+                assert_equal "$(printf 'apt-get %s\nbrew %s' "$release_tool" "$release_tool")" "$(cat "$TEST_ROOT/fallback.log")" 'Remote denial does not download an archive'
+                ALLOW_REMOTE=1
+                (
+                    PACKAGE_MANAGER=brew MIRROR_PROFILE=direct release_checksum=$pinned_checksum release_brew_batch=1
+                    TOOLS="$release_tool jq"
+                    : > "$TEST_ROOT/fallback.log"
+                    module_tools > "$TEST_ROOT/brew-batch.log" 2>&1 || { cat "$TEST_ROOT/brew-batch.log" >&2; fail 'Verified release did not recover a Linux Homebrew batch'; }
+                    expected=$(printf 'install %s jq\ninstall %s\ninstall jq\ndownload' "$release_tool" "$release_tool")
+                    assert_equal "$expected" "$(cat "$TEST_ROOT/fallback.log")" 'A failed Linux Homebrew formula goes straight to verified release fallback'
+                    [[ "$(cat "$TEST_ROOT/brew-batch.log")" != *'[失败]'* && -x "$HOME/.local/bin/$release_tool" ]] || fail 'Successful release fallback recorded a stale package failure'
+                    rm "$HOME/.local/bin/$release_tool"
+                )
+            done
+        )
+
+        (
+            USER_ID=4242 PACKAGE_MANAGER=none ALLOW_REMOTE=0
+            have() { [[ "$1" != brew ]] && command -v "$1" >/dev/null 2>&1; }
+            mkdir -p "$XDG_DATA_HOME/clashctl/bin" "$TEST_ROOT/yq-archive"
+            cat > "$XDG_DATA_HOME/clashctl/bin/yq" <<'RELEASE'
+#!/bin/sh
+[ "$1" = --version ] || exit 1
+printf '%s\n' 'yq (https://github.com/mikefarah/yq/) version v4.999.1'
+RELEASE
+            chmod +x "$XDG_DATA_HOME/clashctl/bin/yq"
+            install_yq
+            cmp -s "$XDG_DATA_HOME/clashctl/bin/yq" "$HOME/.local/bin/yq" || fail 'yq did not reuse the Clash binary'
+            rm "$HOME/.local/bin/yq"
+            ln -s "$TEST_ROOT/missing-yq" "$HOME/.local/bin/yq"
+            status=0
+            install_yq || status=$?
+            assert_equal 2 "$status" 'yq preserves a dangling destination symlink'
+            [[ -L "$HOME/.local/bin/yq" ]] || fail 'yq overwrote a symlink'
+            rm "$HOME/.local/bin/yq"
+            mv "$XDG_DATA_HOME/clashctl/bin/yq" "$TEST_ROOT/yq-archive/yq_linux_amd64"
+            tar -czf "$TEST_ROOT/yq.tar.gz" -C "$TEST_ROOT/yq-archive" ./yq_linux_amd64
+            if have sha256sum; then
+                yq_checksum=$(sha256sum "$TEST_ROOT/yq.tar.gz")
+            else
+                yq_checksum=$(shasum -a 256 "$TEST_ROOT/yq.tar.gz")
+            fi
+            yq_checksum=${yq_checksum%% *}
+            ROOT_DIR="$TEST_ROOT/pin-fixture"
+            mkdir -p "$ROOT_DIR/modules"
+            sed -e 's/^    local mihomo_version=.*/    local mihomo_version=v1.999.2/' \
+                -e 's/^    local yq_version=.*/    local yq_version=v4.999.1/' \
+                -e "s/^    local yq_amd64_sha256=.*/    local yq_amd64_sha256=$yq_checksum/" \
+                "$REPO_ROOT/modules/clash.sh" > "$ROOT_DIR/modules/clash.sh"
+            download_file() {
+                assert_equal "$yq_url" "$1" 'yq uses current Clash pins and the selected download host'
+                printf '%s\n' "$1" >> "$TEST_ROOT/yq.log"
+                cp "$TEST_ROOT/yq.tar.gz" "$2"
+            }
+            ALLOW_REMOTE=1
+            for MIRROR_PROFILE in direct cn; do
+                if [[ "$MIRROR_PROFILE" == cn ]]; then
+                    yq_url=https://gitee.com/back_door/clashctl/releases/download/mihomo-v1.999.2-yq-v4.999.1/yq_linux_amd64.tar.gz
+                else
+                    yq_url=https://github.com/mikefarah/yq/releases/download/v4.999.1/yq_linux_amd64.tar.gz
+                fi
+                install_yq
+                cmp -s "$TEST_ROOT/yq-archive/yq_linux_amd64" "$HOME/.local/bin/yq" || fail 'yq did not publish the archive member'
+                rm "$HOME/.local/bin/yq"
+            done
+            printf 'damaged archive\n' > "$TEST_ROOT/yq.tar.gz"
+            status=0
+            install_yq || status=$?
+            assert_equal 1 "$status" 'yq rejects an archive that no longer matches the actual SHA-256 pin'
+            [[ -z "$(find "$HOME/.local/bin" -mindepth 1 -print)" ]] || fail 'Failed yq install left a binary or staging files'
+        )
+        ;;
+    homebrew)
+        source "$REPO_ROOT/lib/common.sh"
+        source "$REPO_ROOT/lib/packages.sh"
+        source "$REPO_ROOT/modules/homebrew.sh"
+        OS=linux ARCH=x86_64 USER_ID=4242 IN_CONTAINER=0 HOMEBREW_USER_PREFIX=1
+        PACKAGE_MANAGER=none HAS_SUDO=0 INTERACTIVE=0 ALLOW_REMOTE=0 MIRROR_PROFILE=direct
+        brew_prefix="$HOME/.linuxbrew"
+        unset HOMEBREW_ARTIFACT_DOMAIN
+        sudo() { fail 'Personal Homebrew invoked sudo'; }
+        make() { fail 'Homebrew prerequisite check invoked make'; }
+        gcc() { fail 'Homebrew prerequisite check invoked gcc'; }
+        getconf() {
+            assert_equal GNU_LIBC_VERSION "$*" 'Personal Homebrew requires glibc'
+            printf 'glibc 2.37\n'
+        }
+        activate_brew() {
+            [[ -x "$brew_prefix/bin/brew" ]] || return 2
+            PATH="$brew_prefix/bin:$PATH"
+        }
+        run_git_download() {
+            assert_equal "git clone --depth $clone_depth $expected_brew_remote $brew_prefix" "$*" 'Personal Homebrew selects the expected authorized source and clone depth'
+            [[ "$(find "$brew_prefix" -maxdepth 0 -perm 0700 -print)" == "$brew_prefix" ]] || fail 'Personal Homebrew prefix was not created privately before cloning'
+            printf '%s\n' "$*" >> "$TEST_ROOT/clone.log"
+            mkdir "$brew_prefix/bin"
+            if [[ "$clone_status" != 0 ]]; then return "$clone_status"; fi
+            printf '#!/bin/sh\nexit 0\n' > "$brew_prefix/bin/brew"
+            chmod +x "$brew_prefix/bin/brew"
+        }
+        git() {
+            printf '%s\n' "$*" >> "$TEST_ROOT/git.log"
+            assert_equal "-C $brew_prefix" "$1 $2" 'Portable Ruby probe stays in the personal checkout'
+            shift 2
+            case "$*" in
+                "show HEAD:$expected_ruby_metadata")
+                    [[ "$ruby_scenario" != missing ]] || return 128
+                    printf 'ruby_SHA=%s\n' "$head_checksum"
+                    ;;
+                "log -4 --first-parent --format=%H HEAD^ -- $expected_ruby_metadata") printf 'older\noldest\n' ;;
+                "show older:$expected_ruby_metadata") printf 'ruby_SHA=%s\n' "$old_checksum" ;;
+                "show oldest:$expected_ruby_metadata") printf 'ruby_SHA=%s\n' "$head_checksum" ;;
+                'checkout --quiet --detach older') ;;
+                *) fail "Unexpected Homebrew metadata invocation: $*" ;;
+            esac
+        }
+        curl() {
+            assert_equal '-fsIL --connect-timeout 8 --max-time 15 --retry 2' "${*:1:7}" 'Mirror blob probes use bounded HEAD requests'
+            assert_equal "$artifact_domain/v2/homebrew/core/portable-ruby/blobs/sha256:" "${8%:*}:" 'Portable Ruby probes the configured artifact mirror'
+            printf '%s\n' "${8##*:}" >> "$TEST_ROOT/curl.log"
+            [[ "$ruby_scenario" == older && "${8##*:}" == "$old_checksum" ]]
+        }
+
+        status=0
+        module_homebrew || status=$?
+        assert_equal 2 "$status" 'Personal Homebrew clone needs explicit remote authorization'
+        [[ ! -e "$brew_prefix" && ! -e "$TEST_ROOT/clone.log" ]] || fail 'Unauthorized Homebrew created a checkout'
+        ALLOW_REMOTE=1
+        mkdir "$brew_prefix"
+        printf 'existing checkout\n' > "$brew_prefix/keep"
+        status=0
+        module_homebrew || status=$?
+        assert_equal 2 "$status" 'Personal Homebrew preserves an existing prefix'
+        assert_equal 'existing checkout' "$(cat "$brew_prefix/keep")" 'Existing Homebrew prefix was preserved'
+        [[ ! -e "$TEST_ROOT/clone.log" ]] || fail 'Existing Homebrew prefix was cloned over'
+        mv "$brew_prefix" "$TEST_ROOT/existing-prefix"
+        ln -s "$TEST_ROOT/missing-prefix" "$brew_prefix"
+        status=0
+        module_homebrew || status=$?
+        assert_equal 2 "$status" 'Personal Homebrew preserves a dangling prefix symlink'
+        [[ -L "$brew_prefix" ]] || fail 'Homebrew changed a prefix symlink'
+        rm "$brew_prefix"
+
+        clone_status=1 clone_depth=1 expected_brew_remote=https://github.com/Homebrew/brew.git
+        status=0
+        module_homebrew || status=$?
+        assert_equal 1 "$status" 'Personal Homebrew reports a failed clone'
+        [[ ! -e "$brew_prefix" ]] || fail 'Failed clone left a partial Homebrew prefix'
+        clone_status=0
+        (
+            module_homebrew
+            assert_equal brew "$PACKAGE_MANAGER" 'Personal Homebrew is selected when no package manager was found'
+            assert_equal "$brew_prefix/bin/brew" "$(command -v brew)" 'Personal Homebrew activates during the current run'
+            [[ ! -e "$TEST_ROOT/git.log" ]] || fail 'Direct Homebrew searched the mirror for Portable Ruby'
+        )
+        rm -rf "$brew_prefix"
+
+        MIRROR_PROFILE=cn clone_depth=128 expected_brew_remote=https://mirrors.ustc.edu.cn/brew.git
+        expected_ruby_metadata=Library/Homebrew/vendor/portable-ruby-x86_64-linux
+        head_checksum=$(printf '%064d' 1) old_checksum=$(printf '%064d' 2)
+        artifact_domain=https://mirrors.ustc.edu.cn/homebrew-bottles
+        ruby_scenario=unavailable
+        status=0
+        module_homebrew || status=$?
+        assert_equal 1 "$status" 'Unavailable mirror blobs fail personal Homebrew setup'
+        [[ ! -e "$brew_prefix" ]] || fail 'Unavailable Portable Ruby left a partial Homebrew prefix'
+        : > "$TEST_ROOT/curl.log"
+        ruby_scenario=older
+        (
+            module_homebrew
+            assert_equal "$brew_prefix/bin/brew" "$(command -v brew)" 'Mirrored Homebrew is activated after selecting a usable revision'
+        )
+        assert_equal "$(printf '%s\n' "$head_checksum" "$old_checksum")" "$(cat "$TEST_ROOT/curl.log")" 'Portable Ruby probe checks HEAD and accepts the first mirrored ancestor'
+        [[ "$(tail -n 1 "$TEST_ROOT/git.log")" == *'checkout --quiet --detach older' ]] || fail 'Homebrew did not activate the mirrored ancestor'
+        rm -rf "$brew_prefix"
+        ARCH=aarch64 expected_ruby_metadata=Library/Homebrew/vendor/portable-ruby-arm64-linux ruby_scenario=missing
+        : > "$TEST_ROOT/curl.log"
+        module_homebrew
+        [[ ! -s "$TEST_ROOT/curl.log" ]] || fail 'Absent Portable Ruby metadata caused an unnecessary network probe'
+
+        (
+            run_remote_installer() {
+                assert_equal 'Homebrew https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh' "$*" 'Standard Homebrew keeps its authorized installer'
+                if [[ "$INTERACTIVE" == 0 ]]; then
+                    assert_equal 1 "$NONINTERACTIVE" 'Non-interactive Homebrew installer suppresses prompts'
+                else
+                    [[ -z "${NONINTERACTIVE+x}" ]] || fail 'Interactive Homebrew installer suppressed prompts'
+                fi
+                if [[ "$MIRROR_PROFILE" == cn ]]; then
+                    assert_equal https://mirrors.ustc.edu.cn/brew.git "$HOMEBREW_BREW_GIT_REMOTE" 'Installer uses the USTC brew mirror'
+                    assert_equal https://mirrors.ustc.edu.cn/homebrew-core.git "$HOMEBREW_CORE_GIT_REMOTE" 'Installer uses the USTC core mirror'
+                    assert_equal https://mirrors.ustc.edu.cn/homebrew-bottles/api "$HOMEBREW_API_DOMAIN" 'Installer uses the USTC API mirror'
+                    assert_equal "$artifact_domain" "$HOMEBREW_ARTIFACT_DOMAIN" 'Installer uses the USTC artifact mirror'
+                    assert_equal 1 "$HOMEBREW_NO_GITHUB_API" 'Mirrored installer disables GitHub API'
+                else
+                    [[ -z "${HOMEBREW_API_DOMAIN+x}" ]] || fail 'Direct installer used mirror variables'
+                fi
+            }
+            unset NONINTERACTIVE HOMEBREW_API_DOMAIN
+            for MIRROR_PROFILE in direct cn; do
+                for INTERACTIVE in 0 1; do
+                    run_homebrew_installer
+                done
+            done
+        )
         ;;
     remote)
         source "$REPO_ROOT/lib/common.sh"
@@ -502,11 +953,12 @@ FIXTURE
         fi
         export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=devboom.fixture GIT_CONFIG_VALUE_0=preserved
         GITHUB_PROXY=https://proxy.example/
-        run_git_download "$BASH_BIN" -c '
-            printf "%s\n" "$GIT_CONFIG_COUNT" > "$1/git-config-count"
-            git config --get devboom.fixture > "$1/git-config-existing"
-            git ls-remote --get-url https://github.com/example/repo.git > "$1/git-url"
-        ' fixture "$TEST_ROOT"
+        cat > "$TEST_ROOT/git-rewrite-fixture.sh" <<'FIXTURE'
+printf '%s\n' "$GIT_CONFIG_COUNT" > "$1/git-config-count"
+git config --get devboom.fixture > "$1/git-config-existing"
+git ls-remote --get-url https://github.com/example/repo.git > "$1/git-url"
+FIXTURE
+        run_git_download "$BASH_BIN" "$TEST_ROOT/git-rewrite-fixture.sh" "$TEST_ROOT"
         assert_equal 2 "$(cat "$TEST_ROOT/git-config-count")" 'Git prefix appends one runtime config entry'
         assert_equal preserved "$(cat "$TEST_ROOT/git-config-existing")" 'Child Git retains the existing runtime config'
         assert_equal 'https://proxy.example/https://github.com/example/repo.git' "$(cat "$TEST_ROOT/git-url")" 'Nested Git commands inherit the URL rewrite without network access'
@@ -589,9 +1041,11 @@ FIXTURE
     fzf)
         source "$REPO_ROOT/lib/common.sh"
         source "$REPO_ROOT/lib/packages.sh"
+        ROOT_DIR=$REPO_ROOT
         # Reproduce a container whose installed package has had doc files removed.
         sed "s|local scripts=/usr/share/doc/fzf/examples|local scripts=\"$TEST_ROOT/missing-docs\"|" \
             "$REPO_ROOT/modules/tools.sh" > "$TEST_ROOT/tools.sh"
+        # shellcheck source=../modules/tools.sh
         source "$TEST_ROOT/tools.sh"
         mkdir -p "$TEST_ROOT/package-scripts"
         printf '# completion fixture\n' > "$TEST_ROOT/package-scripts/completion.zsh"
@@ -679,6 +1133,37 @@ FIXTURE
             printf 'SKIP: shell integration checks require zsh\n'
             exit 0
         fi
+        zsh_path=$(command -v zsh)
+        unset skip_global_compinit
+        "$BASH_BIN" "$REPO_ROOT/bootstrap.sh" --modules dotfiles --dotfiles zshenv --non-interactive > "$TEST_ROOT/zshenv.log" 2>&1
+        cat > "$TEST_ROOT/check-zshenv.zsh" <<'ZSH'
+if [[ "$1" == interactive ]]; then
+    [[ ${skip_global_compinit:-} == 1 ]]
+else
+    [[ -z ${skip_global_compinit+x} ]]
+fi
+ZSH
+        "$zsh_path" -di "$TEST_ROOT/check-zshenv.zsh" interactive || fail '.zshenv does not suppress global compinit in interactive Zsh'
+        "$zsh_path" -d "$TEST_ROOT/check-zshenv.zsh" noninteractive || fail '.zshenv suppresses global compinit in non-interactive Zsh'
+        mkdir "$TEST_ROOT/pager-bin"
+        cat > "$TEST_ROOT/check-pager.zsh" <<'ZSH'
+unset MANPAGER
+source "$1"
+[[ $MANPAGER == "$2" ]] || exit 1
+if [[ "$3" == batcat ]]; then [[ ${aliases[bat]} == batcat ]] || exit 1; fi
+export MANPAGER=personal-pager
+source "$1"
+[[ $MANPAGER == personal-pager ]]
+ZSH
+        for pager in bat batcat; do
+            for command_name in "$pager" col; do
+                printf '#!/bin/sh\nexit 99\n' > "$TEST_ROOT/pager-bin/$command_name"
+                chmod +x "$TEST_ROOT/pager-bin/$command_name"
+            done
+            PATH="$TEST_ROOT/pager-bin" "$zsh_path" -df "$TEST_ROOT/check-pager.zsh" \
+                "$REPO_ROOT/config/zsh/modules/bat.zsh" "sh -c 'col -bx | $pager -l man -p'" "$pager" || fail "MANPAGER behavior for $pager"
+            rm "$TEST_ROOT/pager-bin/$pager" "$TEST_ROOT/pager-bin/col"
+        done
         mkdir -p "$TEST_ROOT/fzf" "$XDG_CACHE_HOME/oh-my-devboom" "$XDG_CONFIG_HOME/oh-my-devboom/zsh" \
             "$XDG_DATA_HOME/oh-my-devboom/antidote"
         cat > "$XDG_DATA_HOME/oh-my-devboom/antidote/antidote.zsh" <<'ZSH'
@@ -882,6 +1367,94 @@ ZSH
         OS=macos USER_ID=501 INTERACTIVE=1 HAS_SUDO=0 chsh_mode=change
         module_shell
         assert_equal "$target" "$(cat "$account_file")" 'macOS reads and confirms the shell through dscl'
+
+        ROOT_DIR=$REPO_ROOT CONFLICT_POLICY=skip SHELL_SSH_FALLBACK=1
+        OS=linux USER_ID=4242 INTERACTIVE=0 HAS_SUDO=0
+        printf '/bin/bash\n' > "$account_file"
+        # Quotes and a tab exercise POSIX quoting even when .profile is read by sh.
+        export XDG_CONFIG_HOME="$HOME/.config fixture'"$'\t'
+        hook="$XDG_CONFIG_HOME/oh-my-devboom/ssh-login.bash"
+        for profile in .bash_profile .bash_login .profile; do
+            printf '# user %s' "$profile" > "$HOME/$profile"
+        done
+        for profile in .bash_profile .bash_login .profile; do
+            module_shell
+            module_shell
+            assert_equal "# user $profile" "$(head -n 1 "$HOME/$profile")" 'SSH fallback preserves the first profile line'
+            assert_equal 1 "$(grep -c 'oh-my-devboom SSH login' "$HOME/$profile")" "SSH fallback appends exactly one hook through $profile"
+            for other_profile in .bash_login .profile; do
+                if [[ "$profile" != "$other_profile" && -e "$HOME/$other_profile" ]]; then
+                    assert_equal "# user $other_profile" "$(cat "$HOME/$other_profile")" 'SSH fallback keeps lower-priority profiles untouched'
+                fi
+            done
+            if [[ "$profile" != .profile ]]; then rm "$HOME/$profile"; fi
+        done
+        cmp -s "$REPO_ROOT/config/shell/ssh-login.bash" "$hook" || fail 'SSH fallback did not deploy the hook script'
+        SSH_TTY=/dev/pts/test /bin/sh -c 'unset BASH_VERSION; . "$HOME/.profile"' || fail 'SSH fallback hook is incompatible with sh profile parsing'
+        rm "$HOME/.profile"
+        module_shell
+        [[ -f "$HOME/.profile" && ! -e "$HOME/.bash_profile" ]] || fail 'SSH fallback without any profile did not create .profile'
+        printf 'symlink target\n' > "$TEST_ROOT/personal-profile"
+        ln -s "$TEST_ROOT/personal-profile" "$HOME/.bash_profile"
+        status=0
+        module_shell || status=$?
+        assert_equal 2 "$status" 'SSH fallback skips the selected symlinked profile'
+        [[ -L "$HOME/.bash_profile" ]] || fail 'SSH fallback replaced a symlinked profile'
+        assert_equal 'symlink target' "$(cat "$TEST_ROOT/personal-profile")" 'SSH fallback did not edit a symlink target'
+        rm "$HOME/.bash_profile"
+        USER_ID=0
+        for chsh_mode in fail no_change; do
+            module_shell > "$TEST_ROOT/shell-fallback.log" 2>&1
+            [[ "$(cat "$TEST_ROOT/shell-fallback.log")" != *'[失败]'* ]] || fail 'Successful SSH fallback recorded a chsh failure'
+        done
+
+        if command -v script >/dev/null 2>&1; then
+            export SSH_HOOK="$hook" SSH_TEST_BASH="$BASH_BIN" SSH_TEST_ROOT="$TEST_ROOT"
+            export OH_MY_DEVBOOM_ZSH_BIN="$target" BASH_SILENCE_DEPRECATION_WARNING=1
+            unset OH_MY_DEVBOOM_SSH_ZSH
+            : > "$HOME/.zshrc"
+            cat > "$target" <<'ZSH'
+#!/bin/sh
+printf '%s|%s|%s\n' "$SHELL" "$OH_MY_DEVBOOM_SSH_ZSH" "$*" > "$SSH_TEST_ROOT/exec.log"
+ZSH
+            cat > "$TEST_ROOT/source-hook" <<'BASH'
+shopt -q login_shell && [[ -t 0 ]] || exit 99
+source "$SSH_HOOK"
+printf 'continued\n' > "$SSH_TEST_ROOT/continued.log"
+BASH
+            cat > "$TEST_ROOT/launch-bash" <<'SH'
+#!/bin/sh
+unset SSH_TTY SSH_ORIGINAL_COMMAND
+if [ "$SSH_SCENARIO" != non_ssh ]; then export SSH_TTY=/dev/pts/test; fi
+case "$SSH_SCENARIO" in
+    original_command) export SSH_ORIGINAL_COMMAND='' ;;
+    execution_string) exec "$SSH_TEST_BASH" --noprofile --norc -ilc '. "$SSH_TEST_ROOT/source-hook"' ;;
+    non_interactive) exec "$SSH_TEST_BASH" --noprofile --norc -l "$SSH_TEST_ROOT/source-hook" ;;
+esac
+exec "$SSH_TEST_BASH" --noprofile --norc -il "$SSH_TEST_ROOT/source-hook"
+SH
+            chmod +x "$TEST_ROOT/launch-bash"
+            for scenario in non_ssh original_command execution_string non_interactive interactive_ssh; do
+                rm -f "$TEST_ROOT/continued.log" "$TEST_ROOT/exec.log"
+                (
+                    cd "$TEST_ROOT"
+                    export SSH_SCENARIO="$scenario"
+                    if [[ "$(uname -s)" == Darwin ]]; then
+                        script -q /dev/null ./launch-bash
+                    else
+                        script -q -e -c ./launch-bash /dev/null
+                    fi
+                ) </dev/null > "$TEST_ROOT/pty.log" 2>&1 || { cat "$TEST_ROOT/pty.log" >&2; fail "SSH pseudo-terminal scenario: $scenario"; }
+                if [[ "$scenario" == interactive_ssh ]]; then
+                    assert_equal "$target|1|-l" "$(cat "$TEST_ROOT/exec.log")" 'Interactive SSH execs the selected login Zsh with SHELL exported'
+                    [[ ! -e "$TEST_ROOT/continued.log" ]] || fail 'Interactive SSH returned to Bash after exec'
+                else
+                    [[ -f "$TEST_ROOT/continued.log" && ! -e "$TEST_ROOT/exec.log" ]] || fail "SSH guard did not preserve Bash: $scenario"
+                fi
+            done
+        else
+            printf 'SKIP: SSH terminal checks require script\n'
+        fi
         ;;
     clash)
         source "$REPO_ROOT/bootstrap.sh"
@@ -934,13 +1507,14 @@ MODULE
             esac
             : > "$TEST_ROOT/modules.log"
             status=0
-            output=$(main --config "$TEST_ROOT/install.conf" --modules tools,base,clash --tools jq --non-interactive 2>&1) || status=$?
+            output=$(main --config "$TEST_ROOT/install.conf" --modules tools,base,clash --tools jq --mirror-profile cn --non-interactive 2>&1) || status=$?
             case "$scenario" in
                 failed|denied)
                     assert_equal 1 "$status" 'An unavailable Linux Clash prerequisite fails the run'
                     assert_equal clash "$(cat "$TEST_ROOT/modules.log")" 'Clash failure prevents every later module from running'
                     expected=$(printf '%q' tools,base,clash)
                     [[ "$output" == *"--modules $expected"* ]] || fail 'Clash failure retry omits the original module selection'
+                    [[ "$output" == *' --mirror-profile cn'* ]] || fail 'Clash failure retry omits the selected mirror profile'
                     ;;
                 *)
                     assert_equal "$(printf 'clash\nbase\ntools')" "$(cat "$TEST_ROOT/modules.log")" 'Clash runs first regardless of CLI selection order'
@@ -1033,6 +1607,32 @@ UPSTREAM
         "$BASH_BIN" "$ROOT_DIR/lib/clashctl.sh" "$clash_dir" "$TEST_ROOT/local proxy.yaml" "$TEST_ROOT/proxy.env" || status=$?
         assert_equal 1 "$status" 'Failed connectivity prevents a successful worker result'
         [[ ! -s "$TEST_ROOT/proxy.env" ]] || fail 'Failed connectivity still handed proxy values to the parent'
+        ;;
+    pins)
+        awk '
+            /^    local version=/ { versions++ }
+            /^        (linux|macos):(x86_64|aarch64)\)/ { platform=$1 }
+            /^[[:space:]]*sha256=/ {
+                hash=substr($1, 8)
+                if (length(hash) != 64 || hash !~ /^[0-9a-f]+$/) exit 1
+                hashes[platform]++
+                total++
+            }
+            END {
+                if (versions != 1 || total != 4 || hashes["linux:x86_64)"] != 1 || hashes["linux:aarch64)"] != 1 ||
+                    hashes["macos:x86_64)"] != 1 || hashes["macos:aarch64)"] != 1) exit 1
+            }
+        ' "$REPO_ROOT/modules/tools.sh" || fail 'Zellij pin formatting no longer matches update-pins.sh'
+        for pin in commit archive_sha256 mihomo_version yq_version mihomo_amd64_sha256 mihomo_arm64_sha256 yq_amd64_sha256 yq_arm64_sha256; do
+            count=$(awk -F= -v pin="$pin" '
+                $1 == "    local " pin {
+                    if ($2 == "" || (pin ~ /_sha256$/ && (length($2) != 64 || $2 !~ /^[0-9a-f]+$/))) exit 1
+                    count++
+                }
+                END { print count+0 }
+            ' "$REPO_ROOT/modules/clash.sh") || fail "Invalid Clash pin value: $pin"
+            assert_equal 1 "$count" "Clash pin formatting for $pin"
+        done
         ;;
     *) fail "Unknown test case: $1" ;;
 esac

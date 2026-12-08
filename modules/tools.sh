@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+if ! declare -F install_yq >/dev/null; then
+    # shellcheck source=../lib/tool_releases.sh
+    source "${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/lib/tool_releases.sh"
+fi
+
 install_zellij() {
     if have brew && [[ "$USER_ID" != 0 ]]; then
         PACKAGE_MANAGER=brew ensure_packages zellij
@@ -199,71 +204,139 @@ prepare_fzf_shell_integration() {
     return "$result"
 }
 
+run_uv_tool_install() {
+    if [[ "${MIRROR_PROFILE:-direct}" == cn ]]; then
+        UV_TOOL_BIN_DIR="$HOME/.local/bin" UV_DEFAULT_INDEX=https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple \
+            UV_PYTHON_INSTALL_MIRROR=https://registry.npmmirror.com/-/binary/python-build-standalone \
+            uv tool install --python '>=3.10' "$1"
+    else
+        UV_TOOL_BIN_DIR="$HOME/.local/bin" uv tool install --python '>=3.10' "$1"
+    fi
+}
+
 module_tools() {
-    local tool command_name result status=0
-    if [[ -z "$TOOLS" ]]; then
+    local tool command_name executable result status=0 first index fzf_failed=0
+    local deferred_tools='' release_package_status=0
+    local selected_tools=() batch_tools=() dedicated_tools=()
+    IFS=' ' read -r -a selected_tools <<< "$TOOLS"
+    [[ "${#selected_tools[@]}" -gt 0 ]] || {
         record_result skipped tools '未选择工具，无需执行。'
         return 0
-    fi
-    for tool in $TOOLS; do
-        result=0
+    }
+    for tool in "${selected_tools[@]}"; do
         command_name=$tool
         case "$tool" in
             modelscope-hub) command_name=ms-hub ;;
             huggingface-hub) command_name=hf ;;
-            bat) if ! have bat && have batcat; then command_name=batcat; fi ;;
-            fd) if ! have fd && have fdfind; then command_name=fdfind; fi ;;
         esac
-        if have "$command_name"; then
-            record_result ready "$tool" "复用现有命令 ${command_name}。"
-        elif [[ "$tool" == uv ]]; then
-            if have brew && [[ "$USER_ID" != 0 ]]; then
-                PACKAGE_MANAGER=brew ensure_packages uv || result=$?
-            else
-                UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 \
-                    run_remote_installer uv https://astral.sh/uv/install.sh || result=$?
-                if [[ "$result" == 0 ]]; then
-                    if have uv; then
-                        record_result installed uv "已通过 Astral 安装器安装，命令路径：$(command -v uv)"
-                    else
-                        record_result failed uv "安装器已退出，但 PATH 中未找到 uv；预期目录：$HOME/.local/bin" \
-                            '检查安装器输出和安装目录后重试。'
-                        result=1
-                    fi
+        if executable=$(resolve_package_command "$command_name"); then
+            record_result ready "$tool" "复用现有命令：$executable"
+            continue
+        fi
+        case "$tool" in
+            modelscope-hub|huggingface-hub) dedicated_tools+=("$tool"); continue ;;
+            nvtop)
+                if [[ "$OS" == macos && "$ARCH" != aarch64 ]]; then
+                    dedicated_tools+=("$tool")
+                    continue
                 fi
-            fi
-        elif [[ "$tool" == modelscope-hub || "$tool" == huggingface-hub ]]; then
-            if ! have uv; then
-                record_result skipped "$tool" '缺少 uv，未安装。' '先完成 uv 安装后重试 tools 模块。'
-                result=2
-            elif UV_TOOL_BIN_DIR="$HOME/.local/bin" uv tool install --python '>=3.10' "$tool"; then
-                if have "$command_name"; then
-                    record_result installed "$tool" "已通过 uv 隔离安装，命令路径：$(command -v "$command_name")"
-                else
-                    record_result failed "$tool" "uv 安装已退出，但未找到命令 ${command_name}；预期目录：$HOME/.local/bin" \
-                        '检查 uv 输出和命令安装目录后重试。'
-                    result=1
-                fi
-            else
-                record_result failed "$tool" 'uv 安装失败。' '检查上方 uv 错误、网络和现有命令冲突后重试。'
-                result=1
-            fi
-        elif [[ "$tool" == zellij ]]; then
-            install_zellij || result=$?
-        elif [[ "$tool" == nvtop && "$OS" == macos && "$ARCH" != aarch64 ]]; then
-            record_result skipped NVTOP "macOS 后端仅支持 Apple GPU，当前架构为 ${ARCH}。"
-            result=2
+                ;;
+        esac
+        if [[ "$PACKAGE_MANAGER" == brew && "$USER_ID" != 0 ]]; then
+            batch_tools+=("$tool")
+            case "$OS:$tool" in
+                linux:gh|linux:eza)
+                    deferred_tools="${deferred_tools:+$deferred_tools }$tool"
+                    dedicated_tools+=("$tool")
+                    release_package_status=1
+                    ;;
+            esac
         else
-            ensure_packages "$tool" || result=$?
-        fi
-        if [[ "$tool" == fzf && "$result" == 0 ]]; then
-            prepare_fzf_shell_integration || result=$?
-        fi
-        if [[ "$result" == 1 ]]; then
-            status=1
-        elif [[ "$result" == 2 && "$status" == 0 ]]; then
-            status=2
+            case "$OS:$tool" in
+                linux:fzf|linux:rg|linux:bat|linux:tree|linux:zoxide|linux:nvtop|linux:jq|linux:fd)
+                    batch_tools+=("$tool") ;;
+                *) dedicated_tools+=("$tool") ;;
+            esac
         fi
     done
+
+    if [[ "${#batch_tools[@]}" -gt 0 ]]; then
+        first=$RESULT_COUNT
+        # A failed Homebrew formula can still be recovered by a verified Linux release.
+        DEFER_PACKAGE_FAILURES="$deferred_tools" ensure_packages "${batch_tools[@]}" || status=$?
+        if [[ "$status" == 1 ]]; then
+            for ((index=first; index<RESULT_COUNT; index++)); do
+                if [[ "${RESULT_LABELS[$index]}" == fzf && "${RESULT_STATES[$index]}" == failed ]]; then
+                    fzf_failed=1
+                fi
+            done
+        fi
+    fi
+    if [[ "${#dedicated_tools[@]}" -gt 0 ]]; then
+        for tool in "${dedicated_tools[@]}"; do
+            result=0
+            case "$tool" in
+                uv)
+                    if have brew && [[ "$USER_ID" != 0 ]]; then
+                        PACKAGE_MANAGER=brew ensure_packages uv || result=$?
+                    else
+                        UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 \
+                            run_remote_installer uv https://astral.sh/uv/install.sh || result=$?
+                        if [[ "$result" == 0 ]]; then
+                            if have uv; then
+                                record_result installed uv "已通过 Astral 安装器安装，命令路径：$(command -v uv)"
+                            else
+                                record_result failed uv "安装器已退出，但 PATH 中未找到 uv；预期目录：$HOME/.local/bin" \
+                                    '检查安装器输出和安装目录后重试。'
+                                result=1
+                            fi
+                        fi
+                    fi
+                    ;;
+                modelscope-hub|huggingface-hub)
+                    if [[ "$tool" == modelscope-hub ]]; then command_name=ms-hub; else command_name=hf; fi
+                    if ! have uv; then
+                        record_result skipped "$tool" '缺少 uv，未安装。' '先完成 uv 安装后重试 tools 模块。'
+                        result=2
+                    elif run_uv_tool_install "$tool"; then
+                        if have "$command_name"; then
+                            record_result installed "$tool" "已通过 uv 隔离安装，命令路径：$(command -v "$command_name")"
+                        else
+                            record_result failed "$tool" "uv 安装已退出，但未找到命令 ${command_name}；预期目录：$HOME/.local/bin" \
+                                '检查 uv 输出和命令安装目录后重试。'
+                            result=1
+                        fi
+                    else
+                        record_result failed "$tool" 'uv 安装失败。' '检查上方 uv 错误、网络和现有命令冲突后重试。'
+                        result=1
+                    fi
+                    ;;
+                zellij) install_zellij || result=$? ;;
+                yq) install_yq || result=$? ;;
+                gh) if ! have gh; then install_gh_with_fallback "$release_package_status" || result=$?; fi ;;
+                eza) if ! have eza; then install_eza_with_fallback "$release_package_status" || result=$?; fi ;;
+                nvtop)
+                    if [[ "$OS" == macos && "$ARCH" != aarch64 ]]; then
+                        record_result skipped NVTOP "macOS 后端仅支持 Apple GPU，当前架构为 ${ARCH}。"
+                        result=2
+                    else
+                        ensure_packages "$tool" || result=$?
+                    fi
+                    ;;
+                *) ensure_packages "$tool" || result=$? ;;
+            esac
+            if [[ "$result" == 1 || ( "$result" == 2 && "$status" == 0 ) ]]; then
+                status=$result
+            fi
+            if [[ "$tool" == fzf && "$result" == 1 ]]; then fzf_failed=1; fi
+        done
+    fi
+    if [[ " $TOOLS " == *' fzf '* && "$fzf_failed" == 0 ]] && have fzf; then
+        result=0
+        prepare_fzf_shell_integration || result=$?
+        if [[ "$result" == 1 || ( "$result" == 2 && "$status" == 0 ) ]]; then
+            status=$result
+        fi
+    fi
     return "$status"
 }
