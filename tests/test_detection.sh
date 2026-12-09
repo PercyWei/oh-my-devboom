@@ -40,6 +40,19 @@ assert_equal apt-get "$PACKAGE_MANAGER" 'Linux package manager detection'
 assert_equal 1 "$HAS_SUDO" 'Available sudo is detected without execution'
 assert_equal 1 "$IN_CONTAINER" 'Containers without marker files can use systemd detection'
 
+status=0
+( PATH="$TEST_ROOT/bin"; find_brew >/dev/null ) || status=$?
+assert_equal 2 "$status" 'Test harness isolates host standard Homebrew paths'
+mkdir -p "$HOME/.linuxbrew/bin"
+printf '#!/bin/sh\nexit 0\n' > "$HOME/.linuxbrew/bin/brew"
+chmod +x "$HOME/.linuxbrew/bin/brew"
+found_brew=$( PATH="$TEST_ROOT/bin"; find_brew )
+assert_equal "$HOME/.linuxbrew/bin/brew" "$found_brew" 'BREW_SEARCH_PATHS discovers personal Homebrew in temporary HOME'
+status=0
+( PATH="$TEST_ROOT/bin"; BREW_SEARCH_PATHS='' find_brew >/dev/null ) || status=$?
+assert_equal 2 "$status" 'Empty BREW_SEARCH_PATHS disables fallback Homebrew probing'
+rm -rf "$HOME/.linuxbrew"
+
 printf '#!/bin/sh\nexit 99\n' > "$TEST_ROOT/bin/brew"
 chmod +x "$TEST_ROOT/bin/brew"
 uname() {

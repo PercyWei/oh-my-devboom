@@ -1,9 +1,27 @@
 #!/usr/bin/env bash
 
 find_brew() {
+    local candidate
+    local candidates=()
     if have brew; then
         command -v brew
-    elif [ "$OS" = macos ]; then
+        return 0
+    fi
+    if [ -n "${BREW_SEARCH_PATHS+x}" ]; then
+        if [ -n "$BREW_SEARCH_PATHS" ]; then
+            IFS=: read -r -a candidates < <(printf '%s\n' "$BREW_SEARCH_PATHS")
+            if [[ "${#candidates[@]}" -gt 0 ]]; then
+                for candidate in "${candidates[@]}"; do
+                    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+                        printf '%s\n' "$candidate"
+                        return 0
+                    fi
+                done
+            fi
+        fi
+        return 2
+    fi
+    if [ "$OS" = macos ]; then
         if [ -x /opt/homebrew/bin/brew ]; then printf '%s\n' /opt/homebrew/bin/brew
         elif [ -x /usr/local/bin/brew ]; then printf '%s\n' /usr/local/bin/brew
         else return 2; fi

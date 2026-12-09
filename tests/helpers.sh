@@ -20,6 +20,7 @@ init_test_env() {
     export XDG_CONFIG_HOME="$HOME/.config"
     export XDG_DATA_HOME="$HOME/.local/share"
     export XDG_CACHE_HOME="$HOME/.cache"
+    export BREW_SEARCH_PATHS="$HOME/.linuxbrew/bin/brew"
     unset ZDOTDIR
     mkdir -p "$HOME" "$TEST_ROOT/bin"
     export PATH="$TEST_ROOT/bin:$PATH"
