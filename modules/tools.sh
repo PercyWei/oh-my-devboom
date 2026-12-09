@@ -14,23 +14,26 @@ install_zellij() {
         ensure_packages zellij
         return $?
     fi
-    local version=v0.45.1
-    local target sha256 url staging checksum result=0 RECORD_PACKAGE_RESULTS=0
+    local version target sha256_key sha256 url staging checksum result=0 RECORD_PACKAGE_RESULTS=0
     case "$OS:$ARCH" in
         linux:x86_64)
             target=x86_64-unknown-linux-musl
-            sha256=40bcc2e03f5d5ae8e054e39f676081fe12ab70871506996ba595834c3718eefc ;;
+            sha256_key=ZELLIJ_SHA256_LINUX_X86_64 ;;
         linux:aarch64)
             target=aarch64-unknown-linux-musl
-            sha256=05f0802afadd53f8db9514e7cae53c9ae8432fed1b35b8294aa816ee3044a16b ;;
+            sha256_key=ZELLIJ_SHA256_LINUX_AARCH64 ;;
         macos:x86_64)
             target=x86_64-apple-darwin
-            sha256=8e8bea22737d1652278c51fc5c26c7c22c9855d0ebb9634a84b8873823093114 ;;
+            sha256_key=ZELLIJ_SHA256_MACOS_X86_64 ;;
         macos:aarch64)
             target=aarch64-apple-darwin
-            sha256=c029ba4fe1927b79ad9f0cdd59155c4dff80777863c85857d4d09b88b56f9891 ;;
+            sha256_key=ZELLIJ_SHA256_MACOS_AARCH64 ;;
         *) record_result skipped Zellij "官方发布包未配置当前平台：$OS/$ARCH"; return 2 ;;
     esac
+    if ! version=$(read_pin ZELLIJ_VERSION) || ! sha256=$(read_pin "$sha256_key"); then
+        record_result failed Zellij "无法从 config/pins.env 读取固定版本或校验值：$sha256_key"
+        return 1
+    fi
     if [[ -e "$HOME/.local/bin/zellij" || -L "$HOME/.local/bin/zellij" ]]; then
         record_result skipped Zellij "保留现有文件：$HOME/.local/bin/zellij" \
             '检查现有文件及其执行权限，处理后重新运行 tools 模块。'

@@ -2,12 +2,15 @@
 
 module_antidote() {
     local antidote_dir="$XDG_DATA_HOME/oh-my-devboom/antidote"
-    local antidote_version=v2.3.0
-    local antidote_commit=9bb69ab99c6f05d6e6ae237f7ce222eeeb5b4a14
+    local antidote_version antidote_commit
     local plugins="${ZDOTDIR:-$HOME}/.zsh_plugins.txt"
     local cache="$XDG_CACHE_HOME/oh-my-devboom"
     local staging result=0 RECORD_PACKAGE_RESULTS=0
 
+    if ! antidote_version=$(read_pin ANTIDOTE_VERSION) || ! antidote_commit=$(read_pin ANTIDOTE_COMMIT); then
+        record_result failed Antidote '无法从 config/pins.env 读取固定版本或提交。'
+        return 1
+    fi
     ensure_packages zsh git || return $?
     if [[ -e "$antidote_dir" || -L "$antidote_dir" ]]; then
         if [[ ! -f "$antidote_dir/antidote.zsh" || ! -f "$antidote_dir/functions/antidote-load" ]] ||

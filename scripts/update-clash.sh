@@ -15,7 +15,7 @@ Examples:
   bash scripts/update-clash.sh source e38d643725594c38c3fb02f355a2c89eba9c296c
   bash scripts/update-clash.sh packages v1.19.33 v4.54.1
 
-Requires gh and gitee login, Git, jq, curl and shasum.
+Requires gh and gitee login, Git, jq, curl, shasum, tar and gzip.
 GITEE_BIN selects the CLI executable; CLASHCTL_REPO_DIR selects the local clone
 (default: ../clashctl). Existing assets are verified and reused, never replaced.
 The script does not install software, delete releases or commit local changes.
@@ -44,26 +44,74 @@ case "$action" in
 esac
 
 root_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-pins_file="$root_dir/modules/clash.sh"
+# shellcheck source=../lib/common.sh
+source "$root_dir/lib/common.sh"
+pins_file="$root_dir/config/pins.env"
 github_repo=PercyWei/clashctl
 gitee_repo=back_door/clashctl
 mirror_dir=${CLASHCTL_REPO_DIR:-$root_dir/../clashctl}
 GITEE_BIN=${GITEE_BIN:-gitee}
-for tool in git gh "$GITEE_BIN" jq curl shasum; do
+for tool in git gh "$GITEE_BIN" jq curl shasum tar gzip; do
     command -v "$tool" >/dev/null 2>&1 || fail "缺少命令：$tool"
 done
 GITEE_BIN=$(command -v "$GITEE_BIN")
 export GITEE_BIN
 [[ "$(gh api user --jq .login)" == PercyWei ]] || fail '请使用 gh 登录 PercyWei。'
 [[ "$("$GITEE_BIN" api /user --hostname gitee.com | jq -er .login)" == back_door ]] || fail '请使用 gitee 登录 back_door。'
-if [[ "$action" != sync ]]; then
-    [[ -z "$(git -C "$root_dir" status --porcelain -- modules/clash.sh README.md config/default.conf)" ]] ||
-        fail '请先保存或提交安装模块、README 和默认配置的已有变更。'
-fi
+require_clean() {
+    local status
+    status=$(git -C "$root_dir" status --porcelain -- config/pins.env README.md config/default.conf) ||
+        fail '无法检查固定值、README 和默认配置的状态。'
+    [[ -z "$status" ]] || fail '请先保存或提交固定值、README 和默认配置的已有变更。'
+}
+if [[ "$action" != sync ]]; then require_clean; fi
 
 umask 077
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/devboom-clash-update.XXXXXX")
-trap 'rm -rf -- "$work_dir"' EXIT
+replacements=()
+replacement_count=0
+cleanup() {
+    local index
+    rm -rf -- "$work_dir"
+    for ((index=0; index<replacement_count; index++)); do rm -f -- "${replacements[index]}"; done
+}
+trap cleanup EXIT
+
+targets=("$pins_file" "$root_dir/README.md" "$root_dir/config/default.conf")
+if [[ "$action" != sync ]]; then
+    mkdir "$work_dir/original" "$work_dir/updated"
+    for target in "${targets[@]}"; do
+        cp -p "$target" "$work_dir/original/${target##*/}"
+    done
+    original_pins="$work_dir/original/pins.env"
+    old_commit=$(read_pin CLASHCTL_COMMIT "$original_pins") || fail '无法读取 CLASHCTL_COMMIT。'
+    [[ "$old_commit" =~ ^[0-9a-f]{40}$ ]] || fail 'CLASHCTL_COMMIT 必须是 40 位十六进制提交。'
+fi
+
+require_unchanged() {
+    local target
+    require_clean
+    for target in "${targets[@]}"; do
+        cmp -s "$target" "$work_dir/original/${target##*/}" || fail "目标文件在操作期间发生变化：$target"
+    done
+}
+
+replace_updates() {
+    local target replacement index=0
+    require_unchanged
+    for target in "$@"; do
+        replacement=$(mktemp "$target.tmp.XXXXXX")
+        replacements[replacement_count]=$replacement
+        replacement_count=$((replacement_count + 1))
+        cp -p "$work_dir/original/${target##*/}" "$replacement"
+        cat "$work_dir/updated/${target##*/}" > "$replacement"
+    done
+    require_unchanged
+    for target in "$@"; do
+        mv -- "${replacements[index]}" "$target"
+        index=$((index + 1))
+    done
+}
 
 sync_source() {
     gh repo sync "$github_repo" --source nelvko/clashctl --branch master
@@ -97,41 +145,79 @@ if [[ "$action" == sync || "$action" == source ]]; then
     mkdir "$work_dir/source"
     tar -xzf "$work_dir/source.tar.gz" --strip-components=1 -C "$work_dir/source"
     # 固定安装器适配依赖这些入口；行为变化仍需人工审查。
-    grep -q '^detect_rc() {$' "$work_dir/source/scripts/lib/common.sh" &&
-        grep -q '^ZIP_BASE_DIR=' "$work_dir/source/scripts/preflight.sh" &&
-        grep -q '^_resolve_version() {$' "$work_dir/source/scripts/preflight.sh" || fail '上游安装接口已变化，请先调整适配。'
-    old_commit=$(awk -F= '/^    local commit=/{print $2}' "$pins_file")
-    awk -v commit="$source_commit" -v sha="$source_sha256" '
-        /^    local commit=/ { print "    local commit=" commit; next }
-        /^    local archive_sha256=/ { print "    local archive_sha256=" sha; next }
-        { print }
-    ' "$pins_file" > "$work_dir/clash.sh"
+    if ! grep -q '^detect_rc() {$' "$work_dir/source/scripts/lib/common.sh" ||
+       ! grep -q '^ZIP_BASE_DIR=' "$work_dir/source/scripts/preflight.sh" ||
+       ! grep -q '^_resolve_version() {$' "$work_dir/source/scripts/preflight.sh"; then
+        fail '上游安装接口已变化，请先调整适配。'
+    fi
+    printf 'CLASHCTL_COMMIT=%s\nCLASHCTL_ARCHIVE_SHA256=%s\n' "$source_commit" "$source_sha256" > "$work_dir/pin-updates"
+    apply_pin_updates "$original_pins" "$work_dir/pin-updates" "$work_dir/updated/pins.env" ||
+        fail '无法更新 clashctl 固定值，请检查 config/pins.env 的格式和键。'
     awk -v old="$old_commit" -v new="$source_commit" '{
         gsub(old, new)
         gsub("`" substr(old, 1, 7) "`", "`" substr(new, 1, 7) "`")
         print
-    }' "$root_dir/README.md" > "$work_dir/README.md"
-    cp "$work_dir/clash.sh" "$pins_file"
-    cp "$work_dir/README.md" "$root_dir/README.md"
+    }' "$work_dir/original/README.md" > "$work_dir/updated/README.md"
+    replace_updates "$pins_file" "$root_dir/README.md"
     printf '已固定 clashctl %s；请审阅安装器适配和 git diff，再用新容器复核。变更尚未提交。\n' "$source_commit"
     exit 0
 fi
 
-gh api "repos/MetaCubeX/mihomo/releases/tags/$mihomo_version" > "$work_dir/mihomo.json"
-gh api "repos/mikefarah/yq/releases/tags/$yq_version" > "$work_dir/yq.json"
+old_mihomo=$(read_pin MIHOMO_VERSION "$original_pins") || fail '无法读取 MIHOMO_VERSION。'
+old_yq=$(read_pin YQ_VERSION "$original_pins") || fail '无法读取 YQ_VERSION。'
+[[ "$old_mihomo" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$old_yq" =~ ^v4\.[0-9]+\.[0-9]+$ ]] ||
+    fail 'Mihomo 或 yq 的固定版本格式无效。'
+
+release_metadata() {
+    local repo=$1 version=$2 output=$3
+    gh api "repos/$repo/releases/tags/$version" > "$output"
+    jq -e --arg tag "$version" '.tag_name == $tag and .draft == false and .prerelease == false' "$output" >/dev/null ||
+        fail "目标必须是已发布的稳定 Release：$repo $version"
+}
+
+release_metadata MetaCubeX/mihomo "$mihomo_version" "$work_dir/mihomo.json"
+release_metadata mikefarah/yq "$yq_version" "$work_dir/yq.json"
 files=("mihomo-linux-amd64-v1-$mihomo_version.gz" "mihomo-linux-arm64-$mihomo_version.gz"
        yq_linux_amd64.tar.gz yq_linux_arm64.tar.gz)
-for file in "${files[@]}"; do
+package_files=("${files[@]}" yq_darwin_amd64.tar.gz yq_darwin_arm64.tar.gz)
+package_keys=(MIHOMO_SHA256_LINUX_X86_64 MIHOMO_SHA256_LINUX_AARCH64 YQ_SHA256_LINUX_X86_64
+              YQ_SHA256_LINUX_AARCH64 YQ_SHA256_MACOS_X86_64 YQ_SHA256_MACOS_AARCH64)
+printf 'MIHOMO_VERSION=%s\nYQ_VERSION=%s\n' "$mihomo_version" "$yq_version" > "$work_dir/pin-updates"
+for ((index=0; index<${#package_files[@]}; index++)); do
+    file=${package_files[index]}
     case "$file" in mihomo-*) metadata="$work_dir/mihomo.json" ;; *) metadata="$work_dir/yq.json" ;; esac
-    url=$(jq -er --arg name "$file" '.assets[] | select(.name == $name) | .browser_download_url' "$metadata")
-    expected=$(jq -er --arg name "$file" '.assets[] | select(.name == $name) | .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' "$metadata")
+    url=$(jq -er --arg name "$file" '
+        [.assets[] | select(.name == $name)] | select(length == 1) | .[0].browser_download_url |
+        select(type == "string" and startswith("https://"))
+    ' "$metadata") ||
+        fail "官方 Release 缺少下载地址：$file"
+    expected=$(jq -er --arg name "$file" '.assets[] | select(.name == $name) | .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash' "$metadata") ||
+        fail "官方 Release 缺少有效 SHA-256：$file"
     printf '下载上游安装包：%s\n' "$file"
     download "$url" "$work_dir/$file"
     actual=$(shasum -a 256 "$work_dir/$file"); actual=${actual%% *}
     [[ "$actual" == "$expected" ]] || fail "上游安装包 SHA-256 不符：$file"
+    case "$file" in
+        mihomo-*) gzip -t "$work_dir/$file" || fail "上游安装包不是有效 gzip：$file" ;;
+        *)
+            tar -tzf "$work_dir/$file" | awk -v name="${file%.tar.gz}" '
+                { sub(/^\.\//, "") }
+                $0 == name { found=1 }
+                END { exit !found }
+            ' || fail "归档缺少安装器要求的文件：${file%.tar.gz}"
+            ;;
+    esac
+    printf '%s=%s\n' "${package_keys[index]}" "$expected" >> "$work_dir/pin-updates"
+done
+apply_pin_updates "$original_pins" "$work_dir/pin-updates" "$work_dir/updated/pins.env" ||
+    fail '无法更新 Mihomo 和 yq 固定值，请检查 config/pins.env 的格式和键。'
+for doc in README.md default.conf; do
+    sed "s/${old_mihomo//./\\.}/$mihomo_version/g; s/${old_yq//./\\.}/$yq_version/g" \
+        "$work_dir/original/$doc" > "$work_dir/updated/$doc"
 done
 source_file="mihomo-$mihomo_version-source.tar.gz"
 download "https://github.com/MetaCubeX/mihomo/archive/refs/tags/$mihomo_version.tar.gz" "$work_dir/$source_file"
+tar -tzf "$work_dir/$source_file" >/dev/null || fail 'Mihomo 源码归档无效。'
 gh api "repos/MetaCubeX/mihomo/contents/LICENSE?ref=$mihomo_version" -H 'Accept: application/vnd.github.raw+json' > "$work_dir/LICENSE.mihomo"
 gh api "repos/mikefarah/yq/contents/LICENSE?ref=$yq_version" -H 'Accept: application/vnd.github.raw+json' > "$work_dir/LICENSE.yq"
 files+=("$source_file" LICENSE.mihomo LICENSE.yq)
@@ -147,13 +233,12 @@ while :; do
     page=$((page + 1))
 done
 if [[ -z "$release_id" ]]; then
-    target=$(awk -F= '/^    local commit=/{print $2}' "$pins_file")
-    notes="Clash 首次安装依赖：Mihomo $mihomo_version、yq $yq_version，支持 Linux x86_64/aarch64。
+    notes="Clash 首次安装依赖：Mihomo ${mihomo_version}、yq ${yq_version}，支持 Linux x86_64/aarch64。
 安装包与 GitHub Release asset digest 核对；附 SHA256SUMS、许可文件及对应 Mihomo 源码。
 上游：https://github.com/MetaCubeX/mihomo/releases/tag/$mihomo_version
 https://github.com/mikefarah/yq/releases/tag/$yq_version"
     "$GITEE_BIN" release create --repo "$gitee_repo" --hostname gitee.com --tag "$tag" \
-        --target "$target" --name "Clash bootstrap: Mihomo $mihomo_version + yq $yq_version" --body "$notes"
+        --target "$old_commit" --name "Clash bootstrap: Mihomo $mihomo_version + yq $yq_version" --body "$notes"
     release_id=$("$GITEE_BIN" release view "$tag" --repo "$gitee_repo" --hostname gitee.com --json=id | jq -er .id)
 fi
 "$GITEE_BIN" api "/repos/$gitee_repo/releases/$release_id/attach_files?per_page=100" \
@@ -173,23 +258,5 @@ for file in "${files[@]}"; do
     cmp -s "$work_dir/$file" "$work_dir/mirror-$file" || fail "Gitee 附件内容不同，已保留原文件：$file"
 done
 
-old_mihomo=$(awk -F= '/^    local mihomo_version=/{print $2}' "$pins_file")
-old_yq=$(awk -F= '/^    local yq_version=/{print $2}' "$pins_file")
-awk -v m="$mihomo_version" -v y="$yq_version" '
-    NR == FNR { hashes[$2] = $1; next }
-    /^    local mihomo_version=/ { print "    local mihomo_version=" m; next }
-    /^    local yq_version=/ { print "    local yq_version=" y; next }
-    /^    local mihomo_amd64_sha256=/ { print "    local mihomo_amd64_sha256=" hashes["mihomo-linux-amd64-v1-" m ".gz"]; next }
-    /^    local mihomo_arm64_sha256=/ { print "    local mihomo_arm64_sha256=" hashes["mihomo-linux-arm64-" m ".gz"]; next }
-    /^    local yq_amd64_sha256=/ { print "    local yq_amd64_sha256=" hashes["yq_linux_amd64.tar.gz"]; next }
-    /^    local yq_arm64_sha256=/ { print "    local yq_arm64_sha256=" hashes["yq_linux_arm64.tar.gz"]; next }
-    { print }
-' "$work_dir/SHA256SUMS" "$pins_file" > "$work_dir/clash.sh"
-for doc in README.md config/default.conf; do
-    sed "s/${old_mihomo//./\\.}/$mihomo_version/g; s/${old_yq//./\\.}/$yq_version/g" \
-        "$root_dir/$doc" > "$work_dir/$(basename "$doc")"
-done
-cp "$work_dir/clash.sh" "$pins_file"
-cp "$work_dir/README.md" "$root_dir/README.md"
-cp "$work_dir/default.conf" "$root_dir/config/default.conf"
+replace_updates "${targets[@]}"
 printf '已发布并核对 %s，固定版本与文档已更新。请审阅 git diff 并用新容器复核；变更尚未提交。\n' "$tag"

@@ -327,7 +327,7 @@ clashctl status
 | --- | --- |
 | clashctl 源码 | [Gitee 镜像](https://gitee.com/back_door/clashctl)，固定提交 `e38d643`，校验 SHA-256 |
 | Mihomo / yq | [Gitee 组件发布包](https://gitee.com/back_door/clashctl/releases/tag/mihomo-v1.19.33-yq-v4.54.1)，固定 v1.19.33 / v4.54.1，校验 SHA-256；支持 Linux x86_64/aarch64 |
-| Antidote、默认插件、主题和直接下载的发布包 | 固定提交或版本，具体值见[安装模块](modules/)、[工具发布包配置](lib/tool_releases.sh)和[插件清单](config/zsh/zsh_plugins.txt) |
+| Antidote、默认插件、主题和直接下载的发布包 | 固定版本、提交及发布包 SHA-256 见 [config/pins.env](config/pins.env)，默认插件提交见[插件清单](config/zsh/zsh_plugins.txt) |
 | Homebrew / uv 安装器 | 随上游更新，执行前展示来源和下载脚本路径 |
 
 已有完整 clashctl 安装会复用；首次安装使用已校验归档并跳过 GitHub 版本查询，系统依赖仍走发行版源。
@@ -381,6 +381,7 @@ bootstrap.sh             # 安装入口
 modules/                 # 功能模块
 lib/                     # 系统检测、下载、包管理与配置部署
 config/                  # 安装配置和程序配置
+config/pins.env           # 固定版本、提交与发布包 SHA-256
 scripts/update-pins.sh   # 固定版本维护
 scripts/update-clash.sh  # Clash 镜像维护
 tests/run.sh             # 基础检查
@@ -409,4 +410,4 @@ bash scripts/update-pins.sh update zellij v0.45.1 powerlevel10k
 bash scripts/update-pins.sh update all
 ```
 
-检查不改写文件；更新会先校验全部所选项，展示计划并确认后写入对应仓库文件。`update all` 覆盖 Zellij、Powerlevel10k、Antidote 和默认插件；Clash 通过专用镜像流程维护。完整用法见 [scripts/README.md](scripts/README.md)。
+检查只读。更新会先校验全部所选项，展示计划并确认后写入对应仓库文件。`update all` 覆盖 Zellij、Powerlevel10k（含配套 gitstatus）、Antidote、gh、eza 和默认插件。Clash 通过专用镜像流程维护。完整用法见 [scripts/README.md](scripts/README.md)。

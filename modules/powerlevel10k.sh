@@ -2,11 +2,14 @@
 
 module_powerlevel10k() {
     local theme_dir="$XDG_DATA_HOME/oh-my-devboom/powerlevel10k"
-    local theme_commit=d05a1b00f9a61f9578bf9dc19b8451942dde8734
-    local gitstatus_version=v1.5.4
+    local theme_commit gitstatus_version
     local daemon_dir="$XDG_DATA_HOME/oh-my-devboom/gitstatus"
-    local platform sha256 daemon daemon_url staging checksum result=0 RECORD_PACKAGE_RESULTS=0
+    local platform sha256_key sha256 daemon daemon_url staging checksum result=0 RECORD_PACKAGE_RESULTS=0
 
+    if ! theme_commit=$(read_pin POWERLEVEL10K_COMMIT) || ! gitstatus_version=$(read_pin GITSTATUS_VERSION); then
+        record_result failed Powerlevel10k '无法从 config/pins.env 读取主题固定提交或 gitstatus 版本。'
+        return 1
+    fi
     ensure_packages zsh git || return $?
     if ! zsh -f -c '[[ $ZSH_VERSION == (5.<1->*|<6->.*) ]]'; then
         record_result skipped Powerlevel10k '当前 Zsh 不满足 5.1 或更新版本的要求。' '升级 Zsh 后重试 powerlevel10k 模块。'
@@ -24,25 +27,29 @@ module_powerlevel10k() {
     case "$OS:$ARCH" in
         macos:aarch64)
             platform=darwin-arm64
-            sha256=eae979e990ca37c56ee39fadd0c3f392cbbd0c6bdfb9a603010be60d9e48910a
+            sha256_key=GITSTATUS_SHA256_MACOS_AARCH64
             ;;
         macos:x86_64)
             platform=darwin-x86_64
-            sha256=9fd3913ec1b6b856ab6e08a99a2343f0e8e809eb6b62ca4b0963163656c668e6
+            sha256_key=GITSTATUS_SHA256_MACOS_X86_64
             ;;
         linux:aarch64)
             platform=linux-aarch64
-            sha256=32b57eb28bf6d80b280e4020a0045184f8ca897b20b570c12948aa6838673225
+            sha256_key=GITSTATUS_SHA256_LINUX_AARCH64
             ;;
         linux:x86_64)
             platform=linux-x86_64
-            sha256=9633816e7832109e530c9e2532b11a1edae08136d63aa7e40246c0339b7db304
+            sha256_key=GITSTATUS_SHA256_LINUX_X86_64
             ;;
         *)
             record_result skipped gitstatusd "当前平台没有配置预编译包，无法完成主题安装：$OS/$ARCH"
             return 2
             ;;
     esac
+    if ! sha256=$(read_pin "$sha256_key"); then
+        record_result failed gitstatusd "无法从 config/pins.env 读取校验值：$sha256_key"
+        return 1
+    fi
     daemon=gitstatusd-$platform
     daemon_url="https://github.com/romkatv/gitstatus/releases/download/$gitstatus_version/$daemon.tar.gz"
     if [[ -d "$theme_dir" && -x "$daemon_dir/$daemon" ]]; then

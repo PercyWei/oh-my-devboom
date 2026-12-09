@@ -3,16 +3,8 @@
 module_clash() {
     local clash_dir="$XDG_DATA_HOME/clashctl"
     local cache="$XDG_CACHE_HOME/oh-my-devboom" staging checksum service=auto
-    local commit=e38d643725594c38c3fb02f355a2c89eba9c296c
-    local source_url="https://gitee.com/back_door/clashctl/repository/archive/$commit.tar.gz"
-    local archive_sha256=172e68840d6b81e454950f90e81439fc0ca424e589b1f2f5de36aa9a39d12fef
-    local mihomo_version=v1.19.33
-    local yq_version=v4.54.1
-    local mihomo_amd64_sha256=8ec92e7b2fdc6b853ba00156bab7e4e965c8b0d843b8c4ac8ab98795f02ad524
-    local mihomo_arm64_sha256=ba408b317080ee265c46cb923a50018c1b82cbd708551cdd46a1e3e307396187
-    local yq_amd64_sha256=e68a456f90c577af3fe4960184b3a3cf5c461e0348407c10f107da3a5fec8972
-    local yq_arm64_sha256=8c27f6e7476fb5acefb9352e3d30f6bc2dc93f1956eb92e8da727173fb7ec6d3
-    local packages_url="https://gitee.com/back_door/clashctl/releases/download/mihomo-$mihomo_version-yq-$yq_version"
+    local commit archive_sha256 mihomo_version yq_version source_url packages_url
+    local mihomo_amd64_sha256 mihomo_arm64_sha256 yq_amd64_sha256 yq_arm64_sha256
     local mihomo_file yq_file mihomo_sha256 yq_sha256 component package_file package_sha256 archive_file
     local complete=0 result=0 RECORD_PACKAGE_RESULTS=0
     local env_file name value proxy_values=() dependencies=(curl tar gzip unzip sha256sum shuf od timeout)
@@ -54,6 +46,17 @@ module_clash() {
         fi
     fi
     if [[ "$complete" == 0 ]]; then
+        if ! commit=$(read_pin CLASHCTL_COMMIT) || ! archive_sha256=$(read_pin CLASHCTL_ARCHIVE_SHA256) ||
+           ! mihomo_version=$(read_pin MIHOMO_VERSION) || ! yq_version=$(read_pin YQ_VERSION) ||
+           ! mihomo_amd64_sha256=$(read_pin MIHOMO_SHA256_LINUX_X86_64) ||
+           ! mihomo_arm64_sha256=$(read_pin MIHOMO_SHA256_LINUX_AARCH64) ||
+           ! yq_amd64_sha256=$(read_pin YQ_SHA256_LINUX_X86_64) ||
+           ! yq_arm64_sha256=$(read_pin YQ_SHA256_LINUX_AARCH64); then
+            record_result failed Clash '无法从 config/pins.env 读取固定提交、版本或校验值。'
+            return 1
+        fi
+        source_url="https://gitee.com/back_door/clashctl/repository/archive/$commit.tar.gz"
+        packages_url="https://gitee.com/back_door/clashctl/releases/download/mihomo-$mihomo_version-yq-$yq_version"
         case "$ARCH" in
             x86_64)
                 mihomo_file="mihomo-linux-amd64-v1-$mihomo_version.gz"
@@ -70,7 +73,7 @@ module_clash() {
             *) record_result failed Clash "Gitee 安装包不支持当前架构：$ARCH"; return 1 ;;
         esac
         approve_remote "clashctl、Mihomo $mihomo_version 和 yq $yq_version" \
-            "$source_url；$packages_url/$mihomo_file；$packages_url/$yq_file" || return 1
+            "${source_url}；$packages_url/${mihomo_file}；$packages_url/$yq_file" || return 1
     fi
 
     # 代理建立前只准备它自身所需的系统命令；Alpine 的 BusyBox 不能替代 GNU 工具。

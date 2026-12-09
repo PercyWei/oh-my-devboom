@@ -637,14 +637,17 @@ RELEASE
             for release_tool in gh eza; do
                 case "$release_tool" in
                     gh)
-                        member=gh_2.106.1_linux_amd64/bin/gh
-                        release_url=https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz
-                        pinned_checksum=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+                        release_tag=$(read_pin GH_VERSION)
+                        release_asset="gh_${release_tag#v}_linux_amd64"
+                        member="$release_asset/bin/gh"
+                        release_url="https://github.com/cli/cli/releases/download/$release_tag/$release_asset.tar.gz"
+                        pinned_checksum=$(read_pin GH_SHA256_LINUX_X86_64)
                         ;;
                     eza)
+                        release_tag=$(read_pin EZA_VERSION)
                         member=eza
-                        release_url=https://github.com/eza-community/eza/releases/download/v0.23.5/eza_x86_64-unknown-linux-musl.tar.gz
-                        pinned_checksum=e06eebab74b73d6b7d51a796a353824b001bea82df077706382e100815d28904
+                        release_url="https://github.com/eza-community/eza/releases/download/$release_tag/eza_x86_64-unknown-linux-musl.tar.gz"
+                        pinned_checksum=$(read_pin EZA_SHA256_LINUX_X86_64)
                         ;;
                 esac
                 mkdir -p "$TEST_ROOT/archive/$(dirname "$member")"
@@ -715,41 +718,51 @@ RELEASE
             assert_equal 2 "$status" 'yq preserves a dangling destination symlink'
             [[ -L "$HOME/.local/bin/yq" ]] || fail 'yq overwrote a symlink'
             rm "$HOME/.local/bin/yq"
-            mv "$XDG_DATA_HOME/clashctl/bin/yq" "$TEST_ROOT/yq-archive/yq_linux_amd64"
-            tar -czf "$TEST_ROOT/yq.tar.gz" -C "$TEST_ROOT/yq-archive" ./yq_linux_amd64
-            if have sha256sum; then
-                yq_checksum=$(sha256sum "$TEST_ROOT/yq.tar.gz")
-            else
-                yq_checksum=$(shasum -a 256 "$TEST_ROOT/yq.tar.gz")
-            fi
-            yq_checksum=${yq_checksum%% *}
+            mv "$XDG_DATA_HOME/clashctl/bin/yq" "$TEST_ROOT/yq-archive/yq"
             ROOT_DIR="$TEST_ROOT/pin-fixture"
-            mkdir -p "$ROOT_DIR/modules"
-            sed -e 's/^    local mihomo_version=.*/    local mihomo_version=v1.999.2/' \
-                -e 's/^    local yq_version=.*/    local yq_version=v4.999.1/' \
-                -e "s/^    local yq_amd64_sha256=.*/    local yq_amd64_sha256=$yq_checksum/" \
-                "$REPO_ROOT/modules/clash.sh" > "$ROOT_DIR/modules/clash.sh"
+            mkdir -p "$ROOT_DIR/config"
+            printf '%s\n' MIHOMO_VERSION=v1.999.2 YQ_VERSION=v4.999.1 > "$ROOT_DIR/config/pins.env"
+            while read -r pin_platform fixture_member; do
+                cp "$TEST_ROOT/yq-archive/yq" "$TEST_ROOT/yq-archive/$fixture_member"
+                fixture_archive="$TEST_ROOT/$fixture_member.tar.gz"
+                tar -czf "$fixture_archive" -C "$TEST_ROOT/yq-archive" "./$fixture_member"
+                if have sha256sum; then
+                    yq_checksum=$(sha256sum "$fixture_archive")
+                else
+                    yq_checksum=$(shasum -a 256 "$fixture_archive")
+                fi
+                printf 'YQ_SHA256_%s=%s\n' "$pin_platform" "${yq_checksum%% *}" >> "$ROOT_DIR/config/pins.env"
+            done <<'PLATFORMS'
+LINUX_X86_64 yq_linux_amd64
+LINUX_AARCH64 yq_linux_arm64
+MACOS_X86_64 yq_darwin_amd64
+MACOS_AARCH64 yq_darwin_arm64
+PLATFORMS
             download_file() {
-                assert_equal "$yq_url" "$1" 'yq uses current Clash pins and the selected download host'
-                printf '%s\n' "$1" >> "$TEST_ROOT/yq.log"
-                cp "$TEST_ROOT/yq.tar.gz" "$2"
+                assert_equal "$yq_url" "$1" 'yq uses current pins and the selected download host'
+                cp "$fixture_archive" "$2"
             }
             ALLOW_REMOTE=1
-            for MIRROR_PROFILE in direct cn; do
-                if [[ "$MIRROR_PROFILE" == cn ]]; then
-                    yq_url=https://gitee.com/back_door/clashctl/releases/download/mihomo-v1.999.2-yq-v4.999.1/yq_linux_amd64.tar.gz
-                else
-                    yq_url=https://github.com/mikefarah/yq/releases/download/v4.999.1/yq_linux_amd64.tar.gz
-                fi
+            while read -r OS ARCH MIRROR_PROFILE fixture_member yq_url_prefix; do
+                fixture_archive="$TEST_ROOT/$fixture_member.tar.gz"
+                yq_url="$yq_url_prefix/$fixture_member.tar.gz"
                 install_yq
-                cmp -s "$TEST_ROOT/yq-archive/yq_linux_amd64" "$HOME/.local/bin/yq" || fail 'yq did not publish the archive member'
+                cmp -s "$TEST_ROOT/yq-archive/$fixture_member" "$HOME/.local/bin/yq" || fail 'yq did not publish the archive member'
                 rm "$HOME/.local/bin/yq"
-            done
-            printf 'damaged archive\n' > "$TEST_ROOT/yq.tar.gz"
-            status=0
-            install_yq || status=$?
-            assert_equal 1 "$status" 'yq rejects an archive that no longer matches the actual SHA-256 pin'
-            [[ -z "$(find "$HOME/.local/bin" -mindepth 1 -print)" ]] || fail 'Failed yq install left a binary or staging files'
+                if [[ "$OS:$MIRROR_PROFILE" != linux:direct ]]; then
+                    printf 'damaged archive\n' > "$fixture_archive"
+                    status=0
+                    install_yq || status=$?
+                    assert_equal 1 "$status" 'yq rejects an archive that no longer matches the actual SHA-256 pin'
+                    [[ -z "$(find "$HOME/.local/bin" -mindepth 1 -print)" ]] || fail 'Failed yq install left a binary or staging files'
+                fi
+            done <<'PLATFORMS'
+linux x86_64 direct yq_linux_amd64 https://github.com/mikefarah/yq/releases/download/v4.999.1
+linux x86_64 cn yq_linux_amd64 https://gitee.com/back_door/clashctl/releases/download/mihomo-v1.999.2-yq-v4.999.1
+linux aarch64 cn yq_linux_arm64 https://gitee.com/back_door/clashctl/releases/download/mihomo-v1.999.2-yq-v4.999.1
+macos x86_64 cn yq_darwin_amd64 https://github.com/mikefarah/yq/releases/download/v4.999.1
+macos aarch64 cn yq_darwin_arm64 https://github.com/mikefarah/yq/releases/download/v4.999.1
+PLATFORMS
         )
         ;;
     homebrew)
@@ -1757,8 +1770,9 @@ SH
         run_inspect_fixture --status --config "$inspection_config"
         expect_report_line '[已就绪]' "$TEST_ROOT/bin/git"
         expect_report_line '[未安装]' vim
-        awk -F= '$1 == "    local antidote_commit" { print $2; exit }' "$REPO_ROOT/modules/antidote.sh" > "$data_dir/antidote/.fixture-head"
-        awk -F= '$1 == "    local theme_commit" { print $2; exit }' "$REPO_ROOT/modules/powerlevel10k.sh" > "$data_dir/powerlevel10k/.fixture-head"
+        source "$REPO_ROOT/lib/common.sh"
+        read_pin ANTIDOTE_COMMIT "$REPO_ROOT/config/pins.env" > "$data_dir/antidote/.fixture-head"
+        read_pin POWERLEVEL10K_COMMIT "$REPO_ROOT/config/pins.env" > "$data_dir/powerlevel10k/.fixture-head"
         run_inspect_fixture --status --modules antidote,powerlevel10k
         expect_report_line '[已就绪]' "$data_dir/antidote"
         expect_report_line '[已就绪]' "$data_dir/powerlevel10k"
@@ -1933,30 +1947,233 @@ SH
             "$REPO_ROOT/.github/workflows/check.yml" || fail 'ShellCheck CI omits the SSH login hook'
         ;;
     pins)
-        awk '
-            /^    local version=/ { versions++ }
-            /^        (linux|macos):(x86_64|aarch64)\)/ { platform=$1 }
-            /^[[:space:]]*sha256=/ {
-                hash=substr($1, 8)
-                if (length(hash) != 64 || hash !~ /^[0-9a-f]+$/) exit 1
-                hashes[platform]++
-                total++
-            }
-            END {
-                if (versions != 1 || total != 4 || hashes["linux:x86_64)"] != 1 || hashes["linux:aarch64)"] != 1 ||
-                    hashes["macos:x86_64)"] != 1 || hashes["macos:aarch64)"] != 1) exit 1
-            }
-        ' "$REPO_ROOT/modules/tools.sh" || fail 'Zellij pin formatting no longer matches update-pins.sh'
-        for pin in commit archive_sha256 mihomo_version yq_version mihomo_amd64_sha256 mihomo_arm64_sha256 yq_amd64_sha256 yq_arm64_sha256; do
-            count=$(awk -F= -v pin="$pin" '
-                $1 == "    local " pin {
-                    if ($2 == "" || (pin ~ /_sha256$/ && (length($2) != 64 || $2 !~ /^[0-9a-f]+$/))) exit 1
-                    count++
-                }
-                END { print count+0 }
-            ' "$REPO_ROOT/modules/clash.sh") || fail "Invalid Clash pin value: $pin"
-            assert_equal 1 "$count" "Clash pin formatting for $pin"
+        ROOT_DIR=$REPO_ROOT
+        source "$REPO_ROOT/lib/common.sh"
+        pins="$REPO_ROOT/config/pins.env"
+        awk -F= '
+            /^#/ || /^$/ { next }
+            !/^[A-Z0-9_]+=[A-Za-z0-9._-]+$/ || seen[$1]++ { exit 1 }
+            { count++ }
+            END { if (count != 29) exit 1 }
+        ' "$pins" || fail 'pins.env must contain 29 unique KEY=VALUE assignments'
+        while read -r key; do
+            value=$(read_pin "$key") || fail "Missing or invalid pin: $key"
+            case "$key" in
+                *_VERSION) [[ "$value" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid version: $key" ;;
+                *_COMMIT) [[ "$value" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid commit: $key" ;;
+                *_SHA256*) [[ "$value" =~ ^[0-9a-f]{64}$ ]] || fail "Invalid digest: $key" ;;
+            esac
+        done <<'PINS'
+ANTIDOTE_VERSION
+ANTIDOTE_COMMIT
+POWERLEVEL10K_COMMIT
+GITSTATUS_VERSION
+GITSTATUS_SHA256_LINUX_X86_64
+GITSTATUS_SHA256_LINUX_AARCH64
+GITSTATUS_SHA256_MACOS_X86_64
+GITSTATUS_SHA256_MACOS_AARCH64
+ZELLIJ_VERSION
+ZELLIJ_SHA256_LINUX_X86_64
+ZELLIJ_SHA256_LINUX_AARCH64
+ZELLIJ_SHA256_MACOS_X86_64
+ZELLIJ_SHA256_MACOS_AARCH64
+GH_VERSION
+GH_SHA256_LINUX_X86_64
+GH_SHA256_LINUX_AARCH64
+EZA_VERSION
+EZA_SHA256_LINUX_X86_64
+EZA_SHA256_LINUX_AARCH64
+CLASHCTL_COMMIT
+CLASHCTL_ARCHIVE_SHA256
+MIHOMO_VERSION
+MIHOMO_SHA256_LINUX_X86_64
+MIHOMO_SHA256_LINUX_AARCH64
+YQ_VERSION
+YQ_SHA256_LINUX_X86_64
+YQ_SHA256_LINUX_AARCH64
+YQ_SHA256_MACOS_X86_64
+YQ_SHA256_MACOS_AARCH64
+PINS
+        fixture="$TEST_ROOT/invalid.env"
+        if read_pin SAMPLE "$fixture"; then fail 'read_pin accepted a missing file'; fi
+        for assignment in 'OTHER=v1.2.3' $'SAMPLE=v1.2.3\nSAMPLE=v1.2.3' 'SAMPLE=' \
+            'SAMPLE=v1.2.3 ' ' SAMPLE=v1.2.3' 'SAMPLE=v1.2.3;exit' "SAMPLE=\$(touch \"$TEST_ROOT/executed\")"; do
+            printf '%s\n' "$assignment" > "$fixture"
+            if read_pin SAMPLE "$fixture"; then fail "read_pin accepted invalid data: $assignment"; fi
         done
+        [[ ! -e "$TEST_ROOT/executed" ]] || fail 'read_pin executed command substitution'
+        printf 'SAMPLE=v2.0.0\n' > "$TEST_ROOT/update.env"
+        printf 'SAMPLE=v1.2.3\000garbage\n' > "$fixture"
+        if read_pin SAMPLE "$fixture"; then fail 'read_pin accepted a NUL byte'; fi
+        if apply_pin_updates "$fixture" "$TEST_ROOT/update.env" "$TEST_ROOT/replacement.env"; then
+            fail 'apply_pin_updates accepted a NUL byte'
+        fi
+        for assignment in 'OTHER=v1.2.3' $'SAMPLE=v1.2.3\nSAMPLE=v1.2.3' $'SAMPLE=v1.2.3\nOTHER=bad value'; do
+            printf '%s\n' "$assignment" > "$fixture"
+            if apply_pin_updates "$fixture" "$TEST_ROOT/update.env" "$TEST_ROOT/replacement.env"; then
+                fail "apply_pin_updates accepted invalid data: $assignment"
+            fi
+        done
+        if grep -En '^    local (version|theme_commit|gitstatus_version|antidote_version|antidote_commit|commit|archive_sha256|mihomo_version|yq_version|gh_release|eza_release)=' \
+            "$REPO_ROOT"/modules/*.sh "$REPO_ROOT/lib/tool_releases.sh"; then
+            fail 'Hardcoded pins remain in the installer'
+        fi
+
+        export PIN_FIXTURE="$TEST_ROOT/upstream" PIN_REPO="$TEST_ROOT/repo"
+        PIN_REAL_GIT=$(command -v git)
+        export PIN_REAL_GIT
+        mkdir -p "$PIN_REPO/config/zsh" "$PIN_REPO/lib" "$PIN_REPO/scripts"
+        PIN_REPO=$(cd "$PIN_REPO" && pwd)
+        cp "$pins" "$PIN_REPO/config/pins.env"
+        cp "$REPO_ROOT/config/zsh/zsh_plugins.txt" "$PIN_REPO/config/zsh/"
+        cp "$REPO_ROOT/lib/common.sh" "$REPO_ROOT/lib/output.sh" "$PIN_REPO/lib/"
+        update_script="$PIN_REPO/scripts/update-pins.sh"
+        cp "$REPO_ROOT/scripts/update-pins.sh" "$update_script"
+        "$PIN_REAL_GIT" init -q "$PIN_REPO"
+        "$PIN_REAL_GIT" -C "$PIN_REPO" add .
+        "$PIN_REAL_GIT" -C "$PIN_REPO" -c user.name=Fixture -c user.email=fixture@example.invalid \
+            -c commit.gpgsign=false commit -qm fixture
+        cat > "$TEST_ROOT/bin/git" <<'GIT'
+#!/bin/sh
+set -eu
+if [ "$1" = -C ] && [ "$2" = "$PIN_REPO" ] && [ "$3" = status ]; then
+    exec "$PIN_REAL_GIT" "$@"
+fi
+while [ "$1" = -c ]; do shift 2; done
+if [ "$1" = ls-remote ] && [ "$2" = --exit-code ]; then
+    case "$3" in
+        https://github.com/*.git)
+            printf '%s\t%s\n' ffffffffffffffffffffffffffffffffffffffff "$4"
+            exit 0
+            ;;
+    esac
+fi
+printf 'Unexpected git arguments: %s\n' "$*" >&2
+exit 99
+GIT
+        cat > "$TEST_ROOT/bin/curl" <<'CURL'
+#!/bin/sh
+set -eu
+while [ "$1" != --output ]; do shift; done
+case "$3" in https://*) ;; *) exit 99 ;; esac
+printf '%s\n' "$3" >> "$PIN_FIXTURE/curl.log"
+fixture="$PIN_FIXTURE/${3#https://}"
+if [ "$2" = - ]; then cat "$fixture"; else cp "$fixture" "$2"; fi
+CURL
+        chmod +x "$TEST_ROOT/bin/git" "$TEST_ROOT/bin/curl"
+        release_fixture() {
+            local repo=$1 endpoint=$2 tag=$3 assets=${4:-} dir="$PIN_FIXTURE/api.github.com/repos/$1/releases"
+            mkdir -p "$dir/$(dirname "$endpoint")"
+            printf '{"tag_name":"%s","draft":false,"prerelease":false,"assets":[%s]}\n' \
+                "$tag" "$assets" > "$dir/$endpoint"
+        }
+        release_fixture zellij-org/zellij latest "$(read_pin ZELLIJ_VERSION)"
+        for repo in romkatv/gitstatus mattmc3/antidote cli/cli eza-community/eza MetaCubeX/mihomo mikefarah/yq; do
+            release_fixture "$repo" latest v99.99.99
+        done
+        fixture_pins="$PIN_REPO/config/pins.env"
+        printf '\n# existing local edit\n' >> "$fixture_pins"
+        cp "$fixture_pins" "$TEST_ROOT/dirty-pins"
+        output=$("$BASH_BIN" "$update_script" check all) || fail "check all failed on a dirty tree: $output"
+        expected_rows=$(LC_ALL=C sort <<'REPOSITORIES'
+zellij-org/zellij 相同
+romkatv/powerlevel10k 不同
+romkatv/gitstatus 不同
+mattmc3/antidote 不同
+cli/cli 不同
+eza-community/eza 不同
+nelvko/clashctl 不同
+MetaCubeX/mihomo 不同
+mikefarah/yq 不同
+getantidote/use-omz 不同
+ohmyzsh/ohmyzsh 不同
+zsh-users/zsh-completions 不同
+zsh-users/zsh-autosuggestions 不同
+zsh-users/zsh-syntax-highlighting 不同
+REPOSITORIES
+)
+        actual_rows=$(printf '%s\n' "$output" | awk '$1 ~ /^[[:alnum:]_.-]+\/[[:alnum:]_.-]+$/ { print $1, $NF }' | LC_ALL=C sort)
+        assert_equal "$expected_rows" "$actual_rows" 'check all reports all 14 upstream statuses'
+        cmp -s "$TEST_ROOT/dirty-pins" "$fixture_pins" || fail 'check all modified dirty pins'
+        assert_equal ' M config/pins.env' "$("$PIN_REAL_GIT" -C "$PIN_REPO" status --porcelain)" 'check all did not change other repository files'
+        : > "$PIN_FIXTURE/curl.log"
+        if "$BASH_BIN" "$update_script" update gh v2.999.0 > "$TEST_ROOT/dirty-update.log" 2>&1; then
+            fail 'update accepted a dirty pins.env'
+        fi
+        [[ ! -s "$PIN_FIXTURE/curl.log" ]] || fail 'update fetched releases before checking the target file'
+        cp "$pins" "$fixture_pins"
+
+        updates="$TEST_ROOT/expected-updates"
+        archive_fixture() {
+            local repo=$1 tag=$2 asset=$3 member=$4 key=$5 release_dir archive digest
+            local url="https://github.com/$repo/releases/download/$tag"
+            release_dir="$PIN_FIXTURE/${url#https://}"
+            archive="$release_dir/$asset"
+            mkdir -p "$release_dir" "$TEST_ROOT/archive/$(dirname "$member")"
+            printf '%s\n' "$asset" > "$TEST_ROOT/archive/$member"
+            tar -czf "$archive" -C "$TEST_ROOT/archive" "./$member"
+            digest=$(shasum -a 256 "$archive")
+            digest=${digest%% *}
+            printf '%s=%s\n' "$key" "$digest" >> "$updates"
+            if [[ "$key" == GH_SHA256_LINUX_AARCH64 ]]; then
+                printf '%s  %s\n' "$digest" "$asset" > "$release_dir/gh_2.999.0_checksums.txt"
+                printf '{"name":"%s","browser_download_url":"%s/%s"},' "$asset" "$url" "$asset"
+                printf '{"name":"gh_2.999.0_checksums.txt","browser_download_url":"%s/gh_2.999.0_checksums.txt"}' "$url"
+            else
+                printf '{"name":"%s","browser_download_url":"%s/%s","digest":"sha256:%s"}' "$asset" "$url" "$asset" "$digest"
+            fi
+        }
+        printf '%s\n' GH_VERSION=v2.999.0 EZA_VERSION=v0.999.0 > "$updates"
+        gh_amd64=$(archive_fixture cli/cli v2.999.0 gh_2.999.0_linux_amd64.tar.gz gh_2.999.0_linux_amd64/bin/gh GH_SHA256_LINUX_X86_64)
+        gh_arm64=$(archive_fixture cli/cli v2.999.0 gh_2.999.0_linux_arm64.tar.gz gh_2.999.0_linux_arm64/bin/gh GH_SHA256_LINUX_AARCH64)
+        eza_amd64=$(archive_fixture eza-community/eza v0.999.0 eza_x86_64-unknown-linux-musl.tar.gz eza EZA_SHA256_LINUX_X86_64)
+        eza_arm64=$(archive_fixture eza-community/eza v0.999.0 eza_aarch64-unknown-linux-gnu.tar.gz eza EZA_SHA256_LINUX_AARCH64)
+        release_fixture cli/cli tags/v2.999.0 v2.999.0 "$gh_amd64,$gh_arm64"
+        release_fixture eza-community/eza tags/v0.999.0 v0.999.0 "$eza_amd64,$eza_arm64"
+
+        eza_archive="$PIN_FIXTURE/github.com/eza-community/eza/releases/download/v0.999.0/eza_x86_64-unknown-linux-musl.tar.gz"
+        cp "$eza_archive" "$TEST_ROOT/official-eza"
+        tar -czf "$eza_archive" -C "$TEST_ROOT/archive" ./gh_2.999.0_linux_amd64/bin/gh
+        if output=$("$BASH_BIN" "$update_script" update eza v0.999.0 <<< y 2>&1); then
+            fail 'Update accepted an archive with the wrong SHA-256'
+        fi
+        [[ "$output" == *'SHA-256 不符'* && "$output" != *'[y/N]'* ]] || fail "Digest failure reached confirmation: $output"
+        good_digest=$(read_pin EZA_SHA256_LINUX_X86_64 "$updates")
+        wrong_member_digest=$(shasum -a 256 "$eza_archive")
+        release_fixture eza-community/eza tags/v0.999.0 v0.999.0 "${eza_amd64/$good_digest/${wrong_member_digest%% *}},$eza_arm64"
+        if output=$("$BASH_BIN" "$update_script" update eza v0.999.0 <<< y 2>&1); then
+            fail 'Update accepted a verified archive missing the eza binary'
+        fi
+        [[ "$output" == *'归档缺少'* && "$output" != *'[y/N]'* ]] || fail "Missing archive member reached confirmation: $output"
+        cmp -s "$pins" "$fixture_pins" || fail 'Failed verification modified pins.env'
+        mv "$TEST_ROOT/official-eza" "$eza_archive"
+        release_fixture eza-community/eza tags/v0.999.0 v0.999.0 "$eza_amd64,$eza_arm64"
+
+        status=0
+        output=$("$BASH_BIN" "$update_script" update gh v2.999.0 eza v0.999.0 <<< n 2>&1) || status=$?
+        assert_equal 1 "$status" 'Declining an update exits without applying it'
+        [[ "$output" == *'更新计划'*'[y/N]'*'已取消'* ]] || fail "Update did not reach confirmation and cancel: $output"
+        cmp -s "$pins" "$fixture_pins" || fail 'Declining the update modified pins.env'
+        assert_equal '' "$("$PIN_REAL_GIT" -C "$PIN_REPO" status --porcelain)" 'Declining left a clean fixture repository'
+
+        exec 3< "$fixture_pins"
+        output=$("$BASH_BIN" "$update_script" update gh v2.999.0 eza v0.999.0 <<< y 2>&1) || fail "Combined update failed: $output"
+        [[ "$output" == *'更新计划'*cli/cli*v2.999.0*eza-community/eza*v0.999.0*'[y/N]'*'已更新 config/pins.env'* ]] ||
+            fail "Combined update did not report both verified updates: $output"
+        cat <&3 > "$TEST_ROOT/original-inode"
+        exec 3<&-
+        cmp -s "$pins" "$TEST_ROOT/original-inode" || fail 'Update modified the original inode instead of replacing it'
+        awk -F= 'NR == FNR { replacement[$1]=$0; next } { print ($1 in replacement) ? replacement[$1] : $0 }' \
+            "$updates" "$pins" > "$TEST_ROOT/expected-pins"
+        cmp -s "$TEST_ROOT/expected-pins" "$fixture_pins" || fail 'Combined update did not apply exactly the six gh and eza pins'
+        assert_equal ' M config/pins.env' "$("$PIN_REAL_GIT" -C "$PIN_REPO" status --porcelain)" 'Only pins.env changed'
+
+        output=$("$BASH_BIN" "$REPO_ROOT/scripts/update-clash.sh" --help)
+        [[ "$output" == *'source COMMIT'*'packages MIHOMO_VERSION YQ_VERSION'* ]] || fail 'update-clash --help is incomplete'
+        grep -Fq 'config/pins.env' "$REPO_ROOT/scripts/update-clash.sh" || fail 'update-clash does not target pins.env'
+        if grep -Fq 'modules/clash.sh' "$REPO_ROOT/scripts/update-clash.sh"; then
+            fail 'update-clash still targets modules/clash.sh'
+        fi
         ;;
     *) fail "Unknown test case: $1" ;;
 esac

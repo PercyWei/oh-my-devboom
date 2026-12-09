@@ -173,8 +173,8 @@ inspect_antidote() {
     local data_dir="$XDG_DATA_HOME/oh-my-devboom/antidote" plugins="${ZDOTDIR:-$HOME}/.zsh_plugins.txt"
     local cache="$XDG_CACHE_HOME/oh-my-devboom/plugins.zsh" pin version checkout_state list_state cache_state cache_detail=''
     if [[ "$ACTION" == dry-run ]] && ! inspect_plugin_prerequisites Antidote; then return 0; fi
-    pin=$(read_module_pin modules/antidote.sh antidote_commit) || return 1
-    version=$(read_module_pin modules/antidote.sh antidote_version) || return 1
+    pin=$(read_pin ANTIDOTE_COMMIT) || return 1
+    version=$(read_pin ANTIDOTE_VERSION) || return 1
     checkout_state=$(pinned_checkout_state "$data_dir" "$pin" antidote.zsh functions/antidote-load)
     list_state=drift
     if [[ ! -L "$plugins" && -f "$plugins" && -r "$plugins" ]]; then
@@ -231,8 +231,8 @@ inspect_powerlevel10k() {
     if [[ "$ACTION" == dry-run ]] && ! inspect_plugin_prerequisites Powerlevel10k; then return 0; fi
     load_dotfiles_helpers
     daemon=$(gitstatusd_path)
-    pin=$(read_module_pin modules/powerlevel10k.sh theme_commit) || return 1
-    version=$(read_module_pin modules/powerlevel10k.sh gitstatus_version) || return 1
+    pin=$(read_pin POWERLEVEL10K_COMMIT) || return 1
+    version=$(read_pin GITSTATUS_VERSION) || return 1
     checkout_state=$(pinned_checkout_state "$theme_dir" "$pin" powerlevel10k.zsh-theme config/p10k-lean.zsh)
     if [[ "$ARCH" != x86_64 && "$ARCH" != aarch64 ]]; then daemon_state=unavailable
     elif [[ -f "$daemon" && -x "$daemon" ]]; then daemon_state=ready
@@ -342,7 +342,7 @@ inspect_tool_archive() {
 }
 
 inspect_tool_fallback() {
-    local tool=$1 already_batched=$2 blocker chain='' note='' release_detail='' release_version
+    local tool=$1 already_batched=$2 blocker chain='' note='' release_detail='' release_version version_key=GH_VERSION
     blocker=$(plan_package_blocker "$PACKAGE_MANAGER")
     if [[ -z "$blocker" ]]; then
         if [[ "$PACKAGE_MANAGER" != brew ]]; then note=$(plan_sudo_note); fi
@@ -357,7 +357,8 @@ inspect_tool_fallback() {
     fi
     if [[ "$OS" == linux && ( "$ARCH" == x86_64 || "$ARCH" == aarch64 ) ]] &&
         { [[ "$tool:$ARCH" != eza:aarch64 ]] || getconf GNU_LIBC_VERSION >/dev/null 2>&1; }; then
-        release_version=$(read_module_pin lib/tool_releases.sh "${tool}_release") || return 1
+        [[ "$tool" != eza ]] || version_key=EZA_VERSION
+        release_version=$(read_pin "$version_key") || return 1
         if [[ -n "$chain" ]]; then release_detail='包管理器均未完成时，'; fi
         release_detail="${release_detail}获取并校验 GitHub 发布包 ${release_version}，部署至 $HOME/.local/bin/${tool}。"
         if [[ -e "$HOME/.local/bin/$tool" || -L "$HOME/.local/bin/$tool" ]]; then
@@ -372,7 +373,7 @@ inspect_tool_fallback() {
 }
 
 inspect_tool_install() {
-    local tool=$1 yq_path=$2 version mirror='' destination source
+    local tool=$1 yq_path=$2 version mirror='' destination source sha256_key=''
     case "$tool" in
         uv)
             if plan_brew_usable; then
@@ -399,7 +400,7 @@ inspect_tool_install() {
             elif [[ "$PACKAGE_MANAGER" == pacman ]]; then
                 inspect_packages pacman Zellij zellij
             elif [[ "$ARCH" == x86_64 || "$ARCH" == aarch64 ]]; then
-                version=$(read_module_pin modules/tools.sh version) || return 1
+                version=$(read_pin ZELLIJ_VERSION) || return 1
                 inspect_tool_archive zellij "$version" GitHub
                 if [[ "$PLAN_REMOTE" == 1 ]]; then PLANNED_COMMANDS="${PLANNED_COMMANDS:+$PLANNED_COMMANDS }zellij"; fi
             else
@@ -417,8 +418,12 @@ inspect_tool_install() {
                     inspect_line plan_reuse yq "从 ${yq_path:-$XDG_DATA_HOME/clashctl/bin/yq（Clash 就绪后）} 复制到 ${destination}，无需下载。"
                 fi
             elif [[ "$ARCH" == x86_64 || "$ARCH" == aarch64 ]]; then
-                version=$(read_module_pin modules/clash.sh yq_version) || return 1
-                if [[ "$OS" == macos ]] && ! yq_darwin_sha256 "$ARCH" "$version" >/dev/null; then
+                version=$(read_pin YQ_VERSION) || return 1
+                case "$OS:$ARCH" in
+                    macos:x86_64) sha256_key=YQ_SHA256_MACOS_X86_64 ;;
+                    macos:aarch64) sha256_key=YQ_SHA256_MACOS_AARCH64 ;;
+                esac
+                if [[ -n "$sha256_key" ]] && ! read_pin "$sha256_key" >/dev/null; then
                     inspect_line plan_skip yq "当前版本没有配置 $OS/$ARCH 的已校验发布包：$version"
                 else
                     source=GitHub
@@ -630,9 +635,9 @@ inspect_clash() {
             if [[ "$state" == ready ]]; then
                 inspect_line plan_reuse Clash "${note}复用 ${clash_dir}，导入 $CLASH_CONFIG_FILE 并启动代理，安装结束后停止。"
             else
-                commit=$(read_module_pin modules/clash.sh commit) || return 1
-                mihomo_version=$(read_module_pin modules/clash.sh mihomo_version) || return 1
-                yq_version=$(read_module_pin modules/clash.sh yq_version) || return 1
+                commit=$(read_pin CLASHCTL_COMMIT) || return 1
+                mihomo_version=$(read_pin MIHOMO_VERSION) || return 1
+                yq_version=$(read_pin YQ_VERSION) || return 1
                 inspect_remote Clash "${note}从 Gitee 安装 clashctl ${commit:0:7}、Mihomo $mihomo_version 和 yq $yq_version 至 ${clash_dir}，导入 $CLASH_CONFIG_FILE 并启动代理。"
                 PLAN_CLASH_YQ=$PLAN_REMOTE
             fi

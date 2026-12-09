@@ -2,7 +2,7 @@
 
 创建时间：20261028 18:13:39 Asia/Shanghai
 
-最后修订时间：20261028 18:44:50 Asia/Shanghai
+最后修订时间：20261209 09:32:39 Asia/Shanghai
 
 本目录用于检查和更新仓库中的固定版本，以及维护 Clash 镜像。需要 Bash 3.2+，以下命令均从**仓库根目录**执行。
 
@@ -10,7 +10,7 @@
 
 | 脚本 | 主要职责 | 影响范围 |
 | --- | --- | --- |
-| [update-pins.sh](update-pins.sh) | 比较固定值与上游最新值；更新 Zellij、Powerlevel10k、Antidote 和默认插件 pin | 检查只读；更新写入对应仓库文件 |
+| [update-pins.sh](update-pins.sh) | 比较固定值与上游最新值，更新 Zellij、Powerlevel10k、Antidote、gh、eza 和默认插件 pin | 检查只读，更新写入对应仓库文件 |
 | [update-clash.sh](update-clash.sh) | 同步源码镜像、发布组件归档、更新 Clash 固定值 | 会修改 GitHub/Gitee 镜像及相关仓库文件 |
 
 两者都不升级当前已安装的工具，也不自动提交本地变更。日常环境更新由原包管理器或上游工具负责，用户的插件清单需自行同步。
@@ -30,7 +30,7 @@ bash scripts/update-pins.sh check clash
 bash scripts/update-pins.sh check plugin zsh-users/zsh-syntax-highlighting
 ```
 
-检查需要 Git、curl 和 jq，可在有未提交修改的工作区执行。它读取的是**当前仓库文件中的固定值**，不是机器上已安装的版本；不下载程序归档，不改写仓库或用户配置。
+检查需要 Git、curl 和 jq，可在有未提交修改的工作区执行。它只读取当前仓库中的固定值并查询上游。
 
 ### 检查范围与“最新”的含义
 
@@ -40,12 +40,14 @@ bash scripts/update-pins.sh check plugin zsh-users/zsh-syntax-highlighting
 | Antidote | `mattmc3/antidote` | 官方最新稳定 Release 及对应 commit |
 | Powerlevel10k | `romkatv/powerlevel10k` | 默认分支 HEAD 的 commit |
 | gitstatus | `romkatv/gitstatus` | 官方最新稳定 Release，仅供参考 |
+| gh | `cli/cli` | 官方最新稳定 Release |
+| eza | `eza-community/eza` | 官方最新稳定 Release |
 | 默认插件 | [插件清单](../config/zsh/zsh_plugins.txt)中的仓库 | 各自默认分支 HEAD 的 commit |
 | clashctl | `nelvko/clashctl` | 默认分支 HEAD 的 commit |
 | Mihomo | `MetaCubeX/mihomo` | 官方最新稳定 Release |
 | yq | `mikefarah/yq` | 官方最新稳定 Release |
 
-目前默认清单有 5 个插件，因此 `check all` 共检查 12 个仓库。`check powerlevel10k` 同时展示主题和 gitstatus；`check clash` 展示 clashctl、Mihomo 和 yq。
+默认清单有 5 个插件，因此 `check all` 共检查 14 个仓库。`check powerlevel10k` 同时展示主题和 gitstatus。`check clash` 展示 clashctl、Mihomo 和 yq。
 
 Powerlevel10k 和插件采用默认分支作为明确的跟踪目标；Release 名称不一定反映这些仓库当前维护的代码。检查显示的 Git SHA 会缩短，比较时使用完整值。
 
@@ -58,7 +60,7 @@ gitstatus 的最新 Release 与主题要求的版本可能不同。真正更新�
 | 相同 | 当前固定值与选定的上游目标一致 |
 | 不同 | 两者不一致，需进一步审阅；不代表已经验证版本先后或兼容性 |
 | 查询失败 | 无法取得或解析上游信息，本行不能用于判断是否需要更新 |
-| 读取失败 | 无法从本地文件读取唯一的固定值，需检查模块或插件清单 |
+| 读取失败 | 无法从本地文件读取唯一的固定值，需检查 `config/pins.env` 或插件清单 |
 
 批量检查遇到单个仓库失败后会继续检查其他仓库。读取和查询全部成功时退出码为 `0`，即使存在不同项；任一项失败时最终返回非零。
 
@@ -87,22 +89,23 @@ bash scripts/update-pins.sh update antidote v2.3.0 plugin zsh-users/zsh-syntax-h
 bash scripts/update-pins.sh update all
 ```
 
-组件名 `zellij`、`powerlevel10k`、`antidote`、`plugin` 表示下一项开始；若 Git 分支恰好与组件或命令同名，使用完整引用，例如 `refs/heads/zellij`。
+组件名 `zellij`、`powerlevel10k`、`antidote`、`gh`、`eza`、`plugin` 表示下一项开始。若 Git 分支恰好与组件或命令同名，使用完整引用（如 `refs/heads/zellij`）。
 
-`update all` 包含 Zellij、Powerlevel10k、Antidote 和默认清单中的全部插件，gitstatus 随主题配套更新。Clash 的外部镜像发布仍使用 [update-clash.sh](update-clash.sh)，不包含在这个本地更新集合中。全部更新固定使用 `update all`，不能附加其他参数；要为不同组件指定版本，应显式列出各项。重复组件或重复插件会在查询上游前报错。
+`update all` 包含 Zellij、Powerlevel10k（含配套 gitstatus）、Antidote、gh、eza 和默认清单中的全部插件。Clash 镜像发布使用 [update-clash.sh](update-clash.sh)。全部更新固定使用 `update all`，指定版本时需显式列出各项。重复组件或重复插件会在查询上游前报错。
 
 ### 指定非最新版本
 
-指定参数不要求等于上游最新值，也不强制比当前固定值更新，可用于逐步升级或回退。Zellij 和 Antidote 使用 `vX.Y.Z`，Powerlevel10k 和插件接受 commit、tag 或分支：
+可指定历史版本用于逐步升级或回退。Zellij、Antidote、gh 和 eza 使用 `vX.Y.Z`，Powerlevel10k 和插件接受 commit、tag 或分支。
 
 ```bash
 bash scripts/update-pins.sh update zellij v0.45.1
 bash scripts/update-pins.sh update antidote v2.3.0
+bash scripts/update-pins.sh update gh v2.106.1 eza v0.23.5
 bash scripts/update-pins.sh update powerlevel10k master
 bash scripts/update-pins.sh update plugin zsh-users/zsh-syntax-highlighting 0.8.0
 ```
 
-示例值只说明参数格式；实际固定值以安装模块和插件清单为准。历史版本仍须符合安装器接口和校验要求，例如 Zellij 的目标必须是稳定 Release 且提供有效的官方资产摘要。
+实际固定值见 [config/pins.env](../config/pins.env) 和[插件清单](../config/zsh/zsh_plugins.txt)。历史版本也须符合安装接口和校验要求，例如 Zellij 的目标必须是提供有效官方资产摘要的稳定 Release。
 
 ### 计划与确认
 
@@ -118,14 +121,16 @@ bash scripts/update-pins.sh update plugin zsh-users/zsh-syntax-highlighting 0.8.
 
 | 命令 | 写入目标 | 写入前核对 |
 | --- | --- | --- |
-| `update zellij [TAG]` | [modules/tools.sh](../modules/tools.sh) | 稳定 Release、四个平台资产的官方摘要及归档成员 |
-| `update powerlevel10k [REF]` | [modules/powerlevel10k.sh](../modules/powerlevel10k.sh) | 实际 commit、主题接口、配套 gitstatus 版本及四个平台归档 |
-| `update antidote [TAG]` | [modules/antidote.sh](../modules/antidote.sh) | 稳定 tag 对应的实际 commit 和安装接口 |
+| `update zellij [TAG]` | [config/pins.env](../config/pins.env) | 稳定 Release、四个平台资产的官方摘要及归档成员 |
+| `update powerlevel10k [REF]` | `config/pins.env` | 实际 commit、主题接口、配套 gitstatus 版本及四个平台归档 |
+| `update antidote [TAG]` | `config/pins.env` | 稳定 tag 对应的实际 commit 和安装接口 |
+| `update gh [TAG]` | `config/pins.env` | 稳定 Release、两个 Linux 架构的官方摘要及归档成员 |
+| `update eza [TAG]` | `config/pins.env` | 稳定 Release、两个 Linux 架构的官方摘要及归档成员 |
 | `update plugin OWNER/REPO [REF]` | [默认插件清单](../config/zsh/zsh_plugins.txt) | 清单中唯一存在的仓库及可检出的 commit |
 
 Powerlevel10k、Antidote 和插件的 Git 引用都经过实际拉取、解析 `^{commit}` 并检出，annotated tag 会归一化为对应 commit。二进制按预期 SHA-256 下载核对，归档中须包含安装器要求的文件。Powerlevel10k 对应四个平台的 gitstatus 版本需一致，否则脚本会要求人工调整安装模块。
 
-多个插件的变更累积到同一份临时清单。确认后再次核对所有目标文件没有并发修改，为变化的文件准备替换副本，再逐个原子替换并保留权限；内容相同的文件不写入。版本、提交和摘要继续保存在现有模块中，不额外维护状态文件。
+同一目标文件的变更累积到同一份临时文件。确认后再次核对目标文件的状态，为变化的文件准备替换副本，再逐个原子替换并保留权限。
 
 每个文件的替换是原子的，多个文件不构成整批事务；写入期间发生磁盘故障或中断时，需检查 `git diff` 后继续维护。
 
@@ -143,9 +148,9 @@ Clash 的源码和二进制发布需要独立的镜像流程。`update-pins.sh c
 
 ### 前提条件
 
-- Git、gh、官方 gitee CLI、jq、curl、shasum，以及解包所需的 tar。
+- Git、gh、官方 gitee CLI、jq、curl、shasum、tar 和 gzip。
 - `gh` 登录 `PercyWei`，gitee CLI 登录 `back_door`。
-- `source`、`packages` 要求 [modules/clash.sh](../modules/clash.sh)、根 [README.md](../README.md)、[config/default.conf](../config/default.conf) 没有未提交修改。
+- `source`、`packages` 要求 [config/pins.env](../config/pins.env)、根 [README.md](../README.md) 和 [config/default.conf](../config/default.conf) 没有未提交修改。
 
 | 环境变量 | 用途 | 默认值 |
 | --- | --- | --- |
@@ -168,9 +173,9 @@ bash scripts/update-clash.sh packages v1.19.33 v4.54.1
 
 示例值只说明参数格式。Mihomo 使用 `vX.Y.Z`，yq 使用 `v4.X.Y`；源码提交应先审阅，再传入完整 commit。
 
-已有 Release 和附件保留，相同内容复用；同名附件内容不同会报错，不覆盖。组件发布还包含摘要文件、许可文件及对应 Mihomo 源码。
+Gitee Release 包含 Linux 组件归档、摘要、许可证及对应的 Mihomo 源码。同名附件内容相同则复用，内容不同则报错。`packages` 也会下载 GitHub 上两个 macOS 架构的 yq 归档并验证官方 SHA-256 和归档成员，将摘要写入 `config/pins.env`。
 
-`source`、`packages` 会更新安装模块及根 README 等既有说明文件，但不会自动改写本说明中的命令示例。执行后审阅全部差异，必要时同步文档。
+`source` 更新 `config/pins.env` 和根 README，`packages` 同时更新 `config/default.conf` 中的版本说明。
 
 ## 验证与排错
 

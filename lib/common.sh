@@ -7,6 +7,43 @@ log_warn() { { print_styled '33' '[警告]'; printf ' %s\n' "$*"; } >&2; }
 log_error() { { print_styled '31' '[错误]'; printf ' %s\n' "$*"; } >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+read_pin() {
+    local key=$1 file=${2:-"${ROOT_DIR}/config/pins.env"} data=''
+    [[ -f "$file" && -r "$file" ]] || return 1
+    case "$key" in ''|*[!A-Z0-9_]*) return 1 ;; esac
+    # macOS awk can truncate a record at a NUL byte.
+    if IFS= read -r -d '' data < "$file"; then return 1; fi
+    LC_ALL=C awk -v key="$key" '
+        index($0, key "=") == 1 { value = substr($0, length(key) + 2); count++ }
+        END {
+            if (count != 1 || value !~ /^[A-Za-z0-9._-]+$/) exit 1
+            print value
+        }
+    ' <<< "$data"
+}
+
+apply_pin_updates() {
+    local input_file=$1 updates_file=$2 updated_file=$3 data
+    if IFS= read -r -d '' data < "$input_file" || IFS= read -r -d '' data < "$updates_file"; then return 1; fi
+    LC_ALL=C awk -F= '
+        FILENAME == ARGV[1] {
+            if ($0 !~ /^[A-Z0-9_]+=[A-Za-z0-9._-]+$/ || $1 in updates) invalid = 1
+            updates[$1] = $2
+            next
+        }
+        /^#/ || /^$/ { print; next }
+        {
+            if ($0 !~ /^[A-Z0-9_]+=[A-Za-z0-9._-]+$/ || seen[$1]++) invalid = 1
+            if ($1 in updates) print $1 "=" updates[$1]
+            else print
+        }
+        END {
+            for (key in updates) if (seen[key] != 1) invalid = 1
+            if (invalid) exit 1
+        }
+    ' "$updates_file" "$input_file" > "$updated_file"
+}
+
 # Bound Git and Antidote's child Git processes without requiring GNU timeout.
 run_git_download() (
     local download_pid='' timer_pid='' helper_pid pid git_timeout=$GIT_TIMEOUT
