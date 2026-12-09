@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
 
-activate_brew() {
-    local brew_bin=''
+find_brew() {
     if have brew; then
-        brew_bin=$(command -v brew)
+        command -v brew
     elif [ "$OS" = macos ]; then
-        if [ -x /opt/homebrew/bin/brew ]; then brew_bin=/opt/homebrew/bin/brew
-        elif [ -x /usr/local/bin/brew ]; then brew_bin=/usr/local/bin/brew; fi
+        if [ -x /opt/homebrew/bin/brew ]; then printf '%s\n' /opt/homebrew/bin/brew
+        elif [ -x /usr/local/bin/brew ]; then printf '%s\n' /usr/local/bin/brew
+        else return 2; fi
     else
-        if [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
-        elif [ -x "$HOME/.linuxbrew/bin/brew" ]; then brew_bin=$HOME/.linuxbrew/bin/brew; fi
+        if [ -x /home/linuxbrew/.linuxbrew/bin/brew ]; then printf '%s\n' /home/linuxbrew/.linuxbrew/bin/brew
+        elif [ -x "$HOME/.linuxbrew/bin/brew" ]; then printf '%s\n' "$HOME/.linuxbrew/bin/brew"
+        else return 2; fi
     fi
-    [ -n "$brew_bin" ] || return 2
-    local brew_env
+}
+
+activate_brew() {
+    local brew_bin brew_env
+    brew_bin=$(find_brew) || return $?
     brew_env=$("$brew_bin" shellenv) || return 1
     eval "$brew_env"
 }
 
 detect_system() {
+    local action=${1:-install} brew_bin release_file=${OS_RELEASE_FILE:-/etc/os-release}
     case "$(uname -s)" in
         Linux) OS=linux ;;
         Darwin) OS=macos ;;
@@ -29,12 +34,22 @@ detect_system() {
         *) ARCH=$(uname -m) ;;
     esac
     DISTRO=$OS
-    if [ "$OS" = linux ] && [ -r "${OS_RELEASE_FILE:-/etc/os-release}" ]; then
-        DISTRO=$(
-            # shellcheck source=/dev/null
-            . "${OS_RELEASE_FILE:-/etc/os-release}"
-            printf '%s' "${ID:-linux}"
-        )
+    if [[ "$OS" == linux && -f "$release_file" && -r "$release_file" ]]; then
+        if [[ "$action" == install ]]; then
+            DISTRO=$(
+                # shellcheck source=/dev/null
+                . "$release_file"
+                printf '%s' "${ID:-linux}"
+            )
+        else
+            DISTRO=$(awk '/^ID=/ {
+                value = substr($0, 4)
+                gsub(/^["\047]|["\047]$/, "", value)
+                if (value ~ /^[a-z0-9._-]+$/) print value
+                exit
+            }' "$release_file")
+            DISTRO=${DISTRO:-linux}
+        fi
     fi
     USER_ID=$(id -u)
     HAS_SUDO=0
@@ -44,7 +59,12 @@ detect_system() {
         { [ "$OS" = linux ] && have systemd-detect-virt && systemd-detect-virt --container --quiet; }; then
         IN_CONTAINER=1
     fi
-    activate_brew || true
+    if [[ "$action" == install ]]; then
+        activate_brew || true
+    elif ! have brew && brew_bin=$(find_brew); then
+        # Inspection discovers a local Homebrew without running shellenv.
+        export PATH="${brew_bin%/*}:$PATH"
+    fi
     PACKAGE_MANAGER=none
     if [ "$OS" = macos ]; then
         if have brew; then PACKAGE_MANAGER=brew; fi

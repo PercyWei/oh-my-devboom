@@ -3,7 +3,7 @@
 # Check the descriptor actually used by each caller, including >&2 redirects.
 print_styled() {
     local color=$1 text=$2
-    if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
+    if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR+x}" ]]; then
         printf '\033[%sm%s\033[0m' "$color" "$text"
     else
         printf '%s' "$text"
@@ -33,6 +33,17 @@ print_status() {
         partial) print_styled '33' '[部分完成]' ;;
         skipped) print_styled '33' '[跳过]' ;;
         failed) print_styled '31' '[失败]' ;;
+        missing) print_styled '33' '[未安装]' ;;
+        drift) print_styled '33' '[有差异]' ;;
+        unavailable) print_styled '33' '[不适用]' ;;
+        plan_reuse) print_styled '36' '[复用]' ;;
+        plan_install) print_styled '32' '[将安装]' ;;
+        plan_deploy) print_styled '32' '[将部署]' ;;
+        plan_backup) print_styled '36' '[将备份并部署]' ;;
+        plan_migrate) print_styled '36' '[将迁移软链]' ;;
+        plan_skip) print_styled '33' '[将跳过]' ;;
+        plan_prompt) print_styled '33' '[需确认]' ;;
+        plan_blocked) print_styled '31' '[将阻止]' ;;
     esac
 }
 

@@ -34,9 +34,39 @@ find_usable_zsh() {
     return 1
 }
 
+find_registered_zsh() {
+    local shells_file=$1 candidate
+    [[ -r "$shells_file" ]] || return 1
+    while IFS= read -r candidate || [[ -n "$candidate" ]]; do
+        candidate=${candidate%%#*}
+        candidate=${candidate#"${candidate%%[![:space:]]*}"}
+        candidate=${candidate%"${candidate##*[![:space:]]}"}
+        if [[ "$candidate" == /* && "$candidate" == */zsh && -f "$candidate" && -x "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done < "$shells_file"
+    return 1
+}
+
+ssh_login_profile() {
+    local profile
+    for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        [[ ! -e "$profile" && ! -L "$profile" ]] || break
+    done
+    printf '%s\n' "$profile"
+}
+
+ssh_login_hook_line() {
+    local hook_script=$1 quote_escape="'\\''" quoted_hook
+    # The profile may be read by POSIX sh as well as Bash.
+    quoted_hook="'${hook_script//\'/$quote_escape}'"
+    printf 'if [ -n "${BASH_VERSION:-}" ] && [ -n "${SSH_TTY:-}" ] && [ -r %s ]; then . %s; fi # oh-my-devboom SSH login\n' "$quoted_hook" "$quoted_hook"
+}
+
 configure_ssh_login_fallback() {
     local hook_script="$XDG_CONFIG_HOME/oh-my-devboom/ssh-login.bash"
-    local profile quoted_hook hook_line quote_escape="'\\''"
+    local profile hook_line
     if ! find_usable_zsh >/dev/null; then
         record_result skipped 'SSH 登录兜底' '未找到可执行的 Zsh。' '请安装 Zsh 后重试 shell 模块。'
         return 2
@@ -47,12 +77,8 @@ configure_ssh_login_fallback() {
     fi
     check_regular_config_target "$hook_script" 'SSH 登录兜底' || return $?
     deploy_config "$ROOT_DIR/config/shell/ssh-login.bash" "$hook_script" || return $?
-    for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-        [[ ! -e "$profile" && ! -L "$profile" ]] || break
-    done
-    # The profile may be read by POSIX sh as well as Bash.
-    quoted_hook="'${hook_script//\'/$quote_escape}'"
-    printf -v hook_line 'if [ -n "${BASH_VERSION:-}" ] && [ -n "${SSH_TTY:-}" ] && [ -r %s ]; then . %s; fi # oh-my-devboom SSH login' "$quoted_hook" "$quoted_hook"
+    profile=$(ssh_login_profile)
+    hook_line=$(ssh_login_hook_line "$hook_script")
     ensure_startup_line "$profile" "$hook_line" last 'SSH 登录兜底'
 }
 
@@ -72,7 +98,7 @@ shell_change_unavailable() {
 }
 
 module_shell() {
-    local account current_shell candidate target='' result=0
+    local account current_shell target result=0
     local shells_file=${SHELLS_FILE:-/etc/shells}
     account=$(id -un) || {
         record_result failed '登录 Shell' '无法识别当前执行账户。'
@@ -90,16 +116,7 @@ module_shell() {
         shell_change_unavailable skipped "无法读取已登记的 Shell 列表：$shells_file" '请由管理员检查系统 Shell 登记文件。'
         return $?
     fi
-    while IFS= read -r candidate || [[ -n "$candidate" ]]; do
-        candidate=${candidate%%#*}
-        candidate=${candidate#"${candidate%%[![:space:]]*}"}
-        candidate=${candidate%"${candidate##*[![:space:]]}"}
-        if [[ "$candidate" == /* && "$candidate" == */zsh && -f "$candidate" && -x "$candidate" ]]; then
-            target=$candidate
-            break
-        fi
-    done < "$shells_file"
-    if [[ -z "$target" ]]; then
+    if ! target=$(find_registered_zsh "$shells_file"); then
         shell_change_unavailable skipped "未在 ${shells_file} 中找到已登记且可执行的 Zsh。" '先安装并登记 Zsh，再重试 shell 模块。'
         return $?
     fi

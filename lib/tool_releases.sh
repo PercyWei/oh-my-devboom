@@ -75,11 +75,45 @@ install_verified_tar_binary() {
     return "$result"
 }
 
-read_clash_pin() {
-    awk -v pin="    local $1=" '
-        index($0, pin) == 1 { print substr($0, length(pin) + 1); found = 1; exit }
-        END { if (!found) exit 1 }
-    ' "$ROOT_DIR/modules/clash.sh"
+read_module_pin() {
+    awk -v pin="    local $2=" '
+        index($0, pin) == 1 { value = substr($0, length(pin) + 1); count++ }
+        END { if (count != 1 || value == "") exit 1; print value }
+    ' "$ROOT_DIR/$1"
+}
+
+tool_command_name() {
+    case "$1" in
+        modelscope-hub) printf '%s' ms-hub ;;
+        huggingface-hub) printf '%s' hf ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+tool_uses_package_batch() {
+    case "$1" in
+        modelscope-hub|huggingface-hub) return 1 ;;
+        nvtop) if [[ "$OS" == macos && "$ARCH" != aarch64 ]]; then return 1; fi ;;
+    esac
+    if [[ "$PACKAGE_MANAGER" == brew && "$USER_ID" != 0 ]]; then return 0; fi
+    case "$OS:$1" in
+        linux:fzf|linux:rg|linux:bat|linux:tree|linux:zoxide|linux:nvtop|linux:jq|linux:fd) return 0 ;;
+    esac
+    return 1
+}
+
+clash_yq_reusable() {
+    local binary=$1 version
+    [[ "$OS" == linux && -f "$binary" && -x "$binary" ]] &&
+        version=$("$binary" --version 2>/dev/null) && [[ "$version" == *mikefarah*v4.* ]]
+}
+
+yq_darwin_sha256() {
+    case "$1:$2" in
+        x86_64:v4.54.1) printf '%s' b2cc367e9f5491b3b9b191aa19ba3a3163daf99d84f90bc7bd8918010a66e69a ;;
+        aarch64:v4.54.1) printf '%s' 60d0c91aa8bf4030d38e80bb05f84c20be2e955f24d62b2e55d15ad643fa7afa ;;
+        *) return 1 ;;
+    esac
 }
 
 reuse_clash_yq() {
@@ -103,33 +137,34 @@ reuse_clash_yq() {
 }
 
 install_yq() {
-    local clash_yq="$XDG_DATA_HOME/clashctl/bin/yq" clash_yq_version
+    local clash_yq="$XDG_DATA_HOME/clashctl/bin/yq"
     local mihomo_version yq_version yq_amd64_sha256 yq_arm64_sha256 asset sha256 member url
     if have brew && [[ "$USER_ID" != 0 ]]; then
         PACKAGE_MANAGER=brew ensure_packages yq
         return $?
     fi
-    if [[ "$OS" == linux && -f "$clash_yq" && -x "$clash_yq" ]] &&
-       clash_yq_version=$("$clash_yq" --version 2>/dev/null) && [[ "$clash_yq_version" == *mikefarah*v4.* ]]; then
+    if clash_yq_reusable "$clash_yq"; then
         reuse_clash_yq "$clash_yq"
         return $?
     fi
-    if ! mihomo_version=$(read_clash_pin mihomo_version) || ! yq_version=$(read_clash_pin yq_version) ||
-       ! yq_amd64_sha256=$(read_clash_pin yq_amd64_sha256) || ! yq_arm64_sha256=$(read_clash_pin yq_arm64_sha256); then
+    if ! mihomo_version=$(read_module_pin modules/clash.sh mihomo_version) ||
+       ! yq_version=$(read_module_pin modules/clash.sh yq_version) ||
+       ! yq_amd64_sha256=$(read_module_pin modules/clash.sh yq_amd64_sha256) ||
+       ! yq_arm64_sha256=$(read_module_pin modules/clash.sh yq_arm64_sha256); then
         record_result failed yq '无法读取 Clash 模块的发布包固定版本和校验值。'
         return 1
     fi
-    case "$OS:$ARCH:$yq_version" in
-        linux:x86_64:*) member=yq_linux_amd64; sha256=$yq_amd64_sha256 ;;
-        linux:aarch64:*) member=yq_linux_arm64; sha256=$yq_arm64_sha256 ;;
-        macos:x86_64:v4.54.1)
-            member=yq_darwin_amd64
-            sha256=b2cc367e9f5491b3b9b191aa19ba3a3163daf99d84f90bc7bd8918010a66e69a ;;
-        macos:aarch64:v4.54.1)
-            member=yq_darwin_arm64
-            sha256=60d0c91aa8bf4030d38e80bb05f84c20be2e955f24d62b2e55d15ad643fa7afa ;;
-        *) record_result skipped yq "当前版本没有配置 $OS/$ARCH 的已校验发布包：$yq_version"; return 2 ;;
+    case "$OS:$ARCH" in
+        linux:x86_64) member=yq_linux_amd64; sha256=$yq_amd64_sha256 ;;
+        linux:aarch64) member=yq_linux_arm64; sha256=$yq_arm64_sha256 ;;
+        macos:x86_64) member=yq_darwin_amd64; sha256=$(yq_darwin_sha256 "$ARCH" "$yq_version") || sha256='' ;;
+        macos:aarch64) member=yq_darwin_arm64; sha256=$(yq_darwin_sha256 "$ARCH" "$yq_version") || sha256='' ;;
+        *) sha256='' ;;
     esac
+    if [[ -z "$sha256" ]]; then
+        record_result skipped yq "当前版本没有配置 $OS/$ARCH 的已校验发布包：$yq_version"
+        return 2
+    fi
     asset="$member.tar.gz"
     if [[ "$OS" == linux && "${MIRROR_PROFILE:-direct}" == cn ]]; then
         url="https://gitee.com/back_door/clashctl/releases/download/mihomo-$mihomo_version-yq-$yq_version/$asset"
@@ -166,7 +201,8 @@ record_unavailable_tool_release() {
 }
 
 install_gh_with_fallback() {
-    local result=${1:-0} release=v2.106.1 target sha256 asset
+    local gh_release=v2.106.1
+    local result=${1:-0} target sha256 asset
     if [[ "$result" == 0 ]]; then try_tool_package_managers gh || result=$?; fi
     [[ "$result" != 0 ]] || return 0
     case "$OS:$ARCH" in
@@ -178,13 +214,14 @@ install_gh_with_fallback() {
             sha256=b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024 ;;
         *) record_unavailable_tool_release gh "$result"; return $? ;;
     esac
-    asset="gh_${release#v}_linux_$target"
-    install_verified_tar_binary gh "$release" "https://github.com/cli/cli/releases/download/$release/$asset.tar.gz" \
+    asset="gh_${gh_release#v}_linux_$target"
+    install_verified_tar_binary gh "$gh_release" "https://github.com/cli/cli/releases/download/$gh_release/$asset.tar.gz" \
         "$sha256" "$asset/bin/gh" gh --version
 }
 
 install_eza_with_fallback() {
-    local result=${1:-0} release=v0.23.5 target sha256
+    local eza_release=v0.23.5
+    local result=${1:-0} target sha256
     if [[ "$result" == 0 ]]; then try_tool_package_managers eza || result=$?; fi
     [[ "$result" != 0 ]] || return 0
     case "$OS:$ARCH" in
@@ -200,6 +237,6 @@ install_eza_with_fallback() {
             sha256=40b87ae8628aa2ff0f0d2dc24ab52f689631366385c3da630bae745671fd71ec ;;
         *) record_unavailable_tool_release eza "$result"; return $? ;;
     esac
-    install_verified_tar_binary eza "$release" "https://github.com/eza-community/eza/releases/download/$release/eza_$target.tar.gz" \
+    install_verified_tar_binary eza "$eza_release" "https://github.com/eza-community/eza/releases/download/$eza_release/eza_$target.tar.gz" \
         "$sha256" eza eza --version
 }

@@ -27,9 +27,9 @@ jobs:
           zsh --version
           shellcheck --version
       - name: Check Bash syntax
-        run: git ls-files -z '*.sh' | xargs -0 -n 1 /bin/bash -n
+        run: git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 -n 1 /bin/bash -n
       - name: Check Bash with ShellCheck
-        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+        run: git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 shellcheck --severity=warning
       - name: Check Zsh syntax
         run: git ls-files -z '*.zsh' 'config/zsh/zshrc' | xargs -0 -n 1 zsh -n
       - name: Run isolated tests

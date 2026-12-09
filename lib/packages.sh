@@ -53,40 +53,41 @@ run_brew() {
     fi
 }
 
+package_name() {
+    local cmd=$1 manager=$2
+    case "$cmd" in
+        sha256sum|shuf|od|timeout) printf '%s' coreutils ;;
+        ss|ip)
+            case "$manager" in
+                dnf|yum|zypper) printf '%s' iproute ;;
+                *) printf '%s' iproute2 ;;
+            esac ;;
+        rg) printf '%s' ripgrep ;;
+        gh)
+            case "$manager" in
+                pacman|apk) printf '%s' github-cli ;;
+                *) printf '%s' gh ;;
+            esac ;;
+        fd)
+            case "$manager" in
+                apt-get|dnf|yum) printf '%s' fd-find ;;
+                *) printf '%s' fd ;;
+            esac ;;
+        *) printf '%s' "$cmd" ;;
+    esac
+}
+
 ensure_packages() {
     local cmd package executable missing=() commands=() result=0 status=0 index retry_status
     local phase='安装软件包' reason='' action='' state detail
     for cmd in "$@"; do
-        case "$cmd" in
-            sha256sum|shuf|od|timeout) package=coreutils ;;
-            ss|ip)
-                case "$PACKAGE_MANAGER" in
-                    dnf|yum|zypper) package=iproute ;;
-                    *) package=iproute2 ;;
-                esac
-                ;;
-            rg) package=ripgrep ;;
-            gh)
-                case "$PACKAGE_MANAGER" in
-                    pacman|apk) package=github-cli ;;
-                    *) package=gh ;;
-                esac
-                ;;
-            fd)
-                case "$PACKAGE_MANAGER" in
-                    apt-get|dnf|yum) package=fd-find ;;
-                    *) package=fd ;;
-                esac
-                ;;
-            *) package=$cmd ;;
-        esac
         if executable=$(resolve_package_command "$cmd"); then
             if [ "${RECORD_PACKAGE_RESULTS:-1}" -eq 1 ]; then
                 record_result ready "$cmd" "复用现有命令：$executable"
             fi
             continue
         fi
-        missing+=("$package")
+        missing+=("$(package_name "$cmd" "$PACKAGE_MANAGER")")
         commands+=("$cmd")
     done
     [[ "${#missing[@]}" -gt 0 ]] || return 0

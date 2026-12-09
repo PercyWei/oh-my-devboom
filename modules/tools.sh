@@ -224,25 +224,12 @@ module_tools() {
         return 0
     }
     for tool in "${selected_tools[@]}"; do
-        command_name=$tool
-        case "$tool" in
-            modelscope-hub) command_name=ms-hub ;;
-            huggingface-hub) command_name=hf ;;
-        esac
+        command_name=$(tool_command_name "$tool")
         if executable=$(resolve_package_command "$command_name"); then
             record_result ready "$tool" "复用现有命令：$executable"
             continue
         fi
-        case "$tool" in
-            modelscope-hub|huggingface-hub) dedicated_tools+=("$tool"); continue ;;
-            nvtop)
-                if [[ "$OS" == macos && "$ARCH" != aarch64 ]]; then
-                    dedicated_tools+=("$tool")
-                    continue
-                fi
-                ;;
-        esac
-        if [[ "$PACKAGE_MANAGER" == brew && "$USER_ID" != 0 ]]; then
+        if tool_uses_package_batch "$tool"; then
             batch_tools+=("$tool")
             case "$OS:$tool" in
                 linux:gh|linux:eza)
@@ -252,11 +239,7 @@ module_tools() {
                     ;;
             esac
         else
-            case "$OS:$tool" in
-                linux:fzf|linux:rg|linux:bat|linux:tree|linux:zoxide|linux:nvtop|linux:jq|linux:fd)
-                    batch_tools+=("$tool") ;;
-                *) dedicated_tools+=("$tool") ;;
-            esac
+            dedicated_tools+=("$tool")
         fi
     done
 

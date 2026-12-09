@@ -9,6 +9,7 @@ load_install_config() {
     MODULES=''
     TOOLS=''
     DOTFILES=$AVAILABLE_DOTFILES
+    DOTFILES_EXPLICIT=0
     ALLOW_REMOTE=0
     CONFLICT_POLICY=skip
     GITHUB_PROXY=''

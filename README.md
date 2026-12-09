@@ -33,7 +33,7 @@ config_file = /root/clash.yaml
 bash bootstrap.sh --config config/local.conf
 ```
 
-入口会检测环境、展示安装清单并请求确认，结束后汇总完成、跳过和失败项。退出码为 `0` 时仍可能有未完成项，请查看摘要。
+入口会检测环境并展示安装清单，提示所选模块之间缺少的依赖或配置接入。交互安装会请求确认，结束后汇总完成、跳过和失败项。退出码为 `0` 时仍可能有未完成项，请查看摘要。
 
 请以实际使用环境的账户运行；`sudo bash bootstrap.sh` 会配置 root 账户。
 
@@ -114,8 +114,12 @@ Hub 工具升级使用 `uv tool upgrade modelscope-hub huggingface-hub`。GitHub
 | `--tools LIST` | 开发工具 | 配合 `tools` 模块使用 |
 | `--dotfiles LIST` | 配置组件 | 必须启用 `dotfiles` 模块，默认选择全部组件 |
 | `--mirror-profile PROFILE` | 镜像配置 | `direct` 使用上游，`cn` 启用国内镜像 |
+| `--status` | 当前状态 | 只读检查所选模块及其工具和配置 |
+| `--dry-run` | 安装演练 | 根据当前环境和所选配置，只读预览安装、复用、部署和跳过等操作 |
 
-三个参数都接受逗号分隔的名称或 `all`。工具安装与配置部署分别选择；`dotfiles` 可接入已安装的工具。
+模块、工具和配置组件接受逗号分隔的名称或 `all`。工具安装与配置部署分别选择，`dotfiles` 可接入已安装的工具。
+
+`--status` 和 `--dry-run` 可以与 `--config` 和其他选择参数搭配使用。两种模式都不修改系统或文件，即使标准输入不是终端也无需传入 `--non-interactive`。演练会按当前模式和下载授权显示是否需要确认。
 
 ```bash
 # 仅安装 jq 和 fd
@@ -194,6 +198,8 @@ bash bootstrap.sh --non-interactive --modules dotfiles --conflict backup
 ```
 
 可选配置组件包括 `zshrc`、`zshenv`、`git`、`homebrew`、`uv`、`clash`、`eza`、`bat`、`fd`、`zellij`、`huggingface-hub`、`fzf`、`zoxide`、`antidote` 和 `powerlevel10k`。其中 `antidote` 包含插件清单初始化和加载片段，`powerlevel10k` 包含个人配置初始化、即时提示和主题加载片段。
+
+默认选择和 `--dotfiles all` 按组件就绪情况部署，仍会按下表迁移已指向普通文件的目标软链接。用 `--dotfiles LIST` 显式选择组件时，安装摘要会列出未就绪组件的跳过原因及处理建议。
 
 已有 `.zshrc` 需要同步加载顺序时，将 `zshrc` 一并选中。
 

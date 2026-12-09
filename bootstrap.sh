@@ -8,6 +8,9 @@ source "$ROOT_DIR/lib/packages.sh"
 source "$ROOT_DIR/lib/config.sh"
 source "$ROOT_DIR/lib/install_config.sh"
 source "$ROOT_DIR/lib/tool_releases.sh"
+# Checked independently to keep ShellCheck from reanalyzing reports in each caller.
+# shellcheck source=/dev/null
+source "$ROOT_DIR/lib/inspect.sh"
 
 usage() {
     cat <<'EOF'
@@ -24,7 +27,9 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
   --dotfiles LIST   Select configuration components: zshrc,zshenv,git,homebrew,uv,clash,eza,
                     bat,fd,zellij,huggingface-hub,fzf,zoxide,antidote,powerlevel10k.
                     Comma-separated names, or all (default). Requires dotfiles.
-  --non-interactive Run without prompts; required when stdin is not a terminal
+  --status          Inspect the selected modules and current environment (read-only)
+  --dry-run         Preview actions for the selected configuration and live host (read-only)
+  --non-interactive Run without prompts; required for installs with non-terminal stdin
   --allow-remote    Authorize direct upstream downloads and execution:
                     clashctl and its Mihomo/yq components;
                     Homebrew/uv installers and personal Linuxbrew;
@@ -48,6 +53,7 @@ Examples:
 
 Command-line options override the selected config regardless of argument order.
 Interactive runs show the installation plan and ask for confirmation.
+Status and dry-run work with non-terminal stdin without --non-interactive.
 EOF
 }
 
@@ -66,7 +72,7 @@ EOF
 
 parse_args() {
     local modules_override='' tools_override='' dotfiles_override='' conflict_override='' remote_override=0
-    local mirror_override=''
+    local mirror_override='' inspect_action='' dotfiles_explicit=0
     CONFIG_FILE="$ROOT_DIR/config/default.conf"
     INTERACTIVE=1
     ACTION=install
@@ -100,7 +106,10 @@ parse_args() {
                         case "$1" in
                             --modules) modules_override=$selected ;;
                             --tools) tools_override=$selected ;;
-                            --dotfiles) dotfiles_override=$selected ;;
+                            --dotfiles)
+                                dotfiles_override=$selected
+                                if [[ "$2" == all ]]; then dotfiles_explicit=0; else dotfiles_explicit=1; fi
+                                ;;
                         esac
                         ;;
                     --conflict)
@@ -114,18 +123,27 @@ parse_args() {
                 ;;
             --non-interactive) INTERACTIVE=0; shift ;;
             --allow-remote) remote_override=1; shift ;;
+            --status|--dry-run)
+                if [[ -n "$inspect_action" && "$inspect_action" != "${1#--}" ]]; then
+                    log_error '--status and --dry-run cannot be combined'
+                    return 1
+                fi
+                inspect_action=${1#--}
+                shift
+                ;;
             --list-modules) ACTION=list; shift ;;
             -h|--help) ACTION=help; shift ;;
             *) log_error "Unknown argument: $1 (see --help)"; return 1 ;;
         esac
     done
     [[ "$ACTION" == install ]] || return 0
+    ACTION=${inspect_action:-install}
     load_install_config "$CONFIG_FILE" || return 1
     [[ -z "$modules_override" ]] || MODULES=$modules_override
     [[ -z "$tools_override" ]] || TOOLS=$tools_override
     if [[ -n "$dotfiles_override" ]]; then
         case " $MODULES " in
-            *' dotfiles '*) DOTFILES=$dotfiles_override ;;
+            *' dotfiles '*) DOTFILES=$dotfiles_override; DOTFILES_EXPLICIT=$dotfiles_explicit ;;
             *) log_error '--dotfiles requires the dotfiles module'; return 1 ;;
         esac
     fi
@@ -212,6 +230,7 @@ print_install_plan() {
             log_info '配置缺失、未授权安装或代理连接失败时停止后续安装；macOS 跳过 Clash。'
             ;;
     esac
+    print_dependency_advisories
 }
 
 print_install_summary() {
@@ -336,7 +355,7 @@ print_install_summary() {
             *,tools,*) [[ -z "$TOOLS" ]] || printf ' --tools %q' "${TOOLS// /,}" ;;
         esac
         case ",$retry_modules," in
-            *,dotfiles,*) printf ' --dotfiles %q' "${DOTFILES// /,}" ;;
+            *,dotfiles,*) [[ "$DOTFILES_EXPLICIT" == 0 ]] || printf ' --dotfiles %q' "${DOTFILES// /,}" ;;
         esac
         printf ' --conflict %q --mirror-profile %q' "$CONFLICT_POLICY" "$MIRROR_PROFILE"
         [[ "$ALLOW_REMOTE" != 1 ]] || printf ' --allow-remote'
@@ -357,7 +376,7 @@ print_install_summary() {
 main() {
     parse_args "$@" || return 1
     case "$ACTION" in help) usage; return 0 ;; list) list_modules; return 0 ;; esac
-    if [ "$INTERACTIVE" -eq 1 ] && [ ! -t 0 ]; then
+    if [[ "$ACTION" == install ]] && [ "$INTERACTIVE" -eq 1 ] && [ ! -t 0 ]; then
         log_error 'Non-interactive input requires --non-interactive. See --help.'
         return 1
     fi
@@ -366,10 +385,14 @@ main() {
     XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
     export XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
-    detect_system || return 1
+    detect_system "$ACTION" || return 1
     local module answer result failed=0 total=0 started module_started first item successful pending errors state elapsed
     local execution_order='clash base homebrew antidote powerlevel10k tools dotfiles shell'
     if [ "$OS" = macos ]; then execution_order='clash homebrew base antidote powerlevel10k tools dotfiles shell'; fi
+    case "$ACTION" in
+        status) run_status_report "$execution_order"; return $? ;;
+        dry-run) run_dry_run_report "$execution_order"; return $? ;;
+    esac
     printf '\n'
     print_styled '1;36' 'oh-my-devboom'
     printf '\n开发环境初始化\n\n环境    %s / %s / %s · uid=%s · 包管理器=%s · 容器=%s\n' \
