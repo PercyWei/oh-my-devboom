@@ -78,6 +78,7 @@ cleanup() {
 trap cleanup EXIT
 
 targets=("$pins_file" "$root_dir/README.md" "$root_dir/config/default.conf")
+[[ "${#targets[@]}" -gt 0 ]] || exit 1
 if [[ "$action" != sync ]]; then
     mkdir "$work_dir/original" "$work_dir/updated"
     for target in "${targets[@]}"; do
@@ -179,6 +180,7 @@ release_metadata MetaCubeX/mihomo "$mihomo_version" "$work_dir/mihomo.json"
 release_metadata mikefarah/yq "$yq_version" "$work_dir/yq.json"
 files=("mihomo-linux-amd64-v1-$mihomo_version.gz" "mihomo-linux-arm64-$mihomo_version.gz"
        yq_linux_amd64.tar.gz yq_linux_arm64.tar.gz)
+[[ "${#files[@]}" -gt 0 ]] || exit 1
 package_files=("${files[@]}" yq_darwin_amd64.tar.gz yq_darwin_arm64.tar.gz)
 package_keys=(MIHOMO_SHA256_LINUX_X86_64 MIHOMO_SHA256_LINUX_AARCH64 YQ_SHA256_LINUX_X86_64
               YQ_SHA256_LINUX_AARCH64 YQ_SHA256_MACOS_X86_64 YQ_SHA256_MACOS_AARCH64)

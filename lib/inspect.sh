@@ -450,7 +450,7 @@ inspect_tools() {
     local tool cmd path yq_path='' detail
     local selected=() batch=() dedicated=()
     IFS=' ' read -r -a selected < <(printf '%s\n' "$TOOLS")
-    if [[ "${#selected[@]}" -eq 0 ]]; then log_info '未选择工具。'; return 0; fi
+    [[ "${#selected[@]}" -gt 0 ]] || { log_info '未选择工具。'; return 0; }
     if [[ " $TOOLS " == *' yq '* ]] && clash_yq_reusable "$XDG_DATA_HOME/clashctl/bin/yq"; then
         yq_path="$XDG_DATA_HOME/clashctl/bin/yq"
     fi

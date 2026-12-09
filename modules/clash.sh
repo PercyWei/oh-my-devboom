@@ -85,10 +85,10 @@ module_clash() {
     fi
     have ss || have netstat || dependencies+=(ss)
     have ip || have hostname || dependencies+=(ip)
-    ensure_packages "${dependencies[@]}" || {
+    if [[ "${#dependencies[@]}" -gt 0 ]] && ! ensure_packages "${dependencies[@]}"; then
         record_result failed Clash '代理前置依赖尚未准备完成。' '先解决上方系统软件包或权限错误，再重试。'
         return 1
-    }
+    fi
     clash_dir=$(readlink -m -- "$clash_dir") || return 1
     mkdir -p "$cache" "$(dirname "$clash_dir")" || {
         record_result failed Clash '无法创建 clashctl 安装或缓存目录。'

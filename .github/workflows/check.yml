@@ -7,20 +7,26 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   shell:
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install check tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y zsh shellcheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh shellcheck
       - name: Install check tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install zsh shellcheck
+        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install zsh shellcheck
       - name: Show check tool versions
         run: |
           /bin/bash --version
@@ -29,7 +35,21 @@ jobs:
       - name: Check Bash syntax
         run: git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 -n 1 /bin/bash -n
       - name: Check Bash with ShellCheck
-        run: git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 shellcheck --severity=warning
+        run: |
+          failures=0
+          count=0
+          while IFS= read -r -d '' file; do
+            count=$((count + 1))
+            start=$SECONDS
+            if shellcheck --severity=warning "$file"; then
+              printf 'PASS: %s (%ss)\n' "$file" "$((SECONDS - start))"
+            else
+              printf 'FAIL: %s (%ss)\n' "$file" "$((SECONDS - start))" >&2
+              failures=$((failures + 1))
+            fi
+          done < <(git ls-files -z '*.sh' 'config/shell/ssh-login.bash')
+          printf 'Checked %s files (%s failed).\n' "$count" "$failures"
+          [[ "$failures" -eq 0 ]]
       - name: Check Zsh syntax
         run: git ls-files -z '*.zsh' 'config/zsh/zshrc' | xargs -0 -n 1 zsh -n
       - name: Run isolated tests

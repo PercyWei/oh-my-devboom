@@ -9,6 +9,7 @@ run_privileged() {
             sudo_command+=("$key=${!key}")
         done
     fi
+    [[ "${#sudo_command[@]}" -gt 0 ]] || return 1
     if [ "$USER_ID" -eq 0 ]; then
         "$@" || result=$?
     elif [ "$HAS_SUDO" -eq 0 ]; then

@@ -384,7 +384,9 @@ config/                  # 安装配置和程序配置
 config/pins.env           # 固定版本、提交与发布包 SHA-256
 scripts/update-pins.sh   # 固定版本维护
 scripts/update-clash.sh  # Clash 镜像维护
-tests/run.sh             # 基础检查
+tests/run.sh             # 运行全部或指定测试组
+tests/test_*.sh          # 各测试组的独立脚本
+tests/helpers.sh         # 共享断言与隔离环境
 ```
 
 ### 本地检查与 CI
@@ -394,9 +396,11 @@ tests/run.sh             # 基础检查
 ```bash
 git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 -n 1 /bin/bash -n
 git ls-files -z '*.zsh' 'config/zsh/zshrc' | xargs -0 -n 1 zsh -n
-git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 shellcheck --severity=warning
+git ls-files -z '*.sh' 'config/shell/ssh-login.bash' | xargs -0 -n 1 shellcheck --severity=warning
 /bin/bash tests/run.sh
 ```
+
+单独运行一组可用 `/bin/bash tests/run.sh <group>` 或 `/bin/bash tests/test_<group>.sh`。
 
 CI 在 Ubuntu 与 macOS 上准备检查工具并输出实际版本，保留 macOS `/bin/bash` 的 Bash 3.2 验证。现有检查使用临时 HOME 和模拟的包管理、下载命令；Clash 完整安装、终端交互和 GPU 展示仍需在目标环境验证。
 
