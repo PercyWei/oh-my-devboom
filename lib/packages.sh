@@ -2,7 +2,7 @@
 
 run_privileged() {
     local result=0 key sudo_command=(sudo)
-    [[ "$INTERACTIVE" != 0 ]] || sudo_command+=(-n)
+    if [[ "$UI_PAGED" == 1 || "$INTERACTIVE" == 0 ]]; then sudo_command+=(-n); fi
     if [[ "${CLASH_PROXY_ACTIVE:-0}" == 1 ]]; then
         sudo_command+=(env)
         for key in http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY; do
@@ -11,17 +11,27 @@ run_privileged() {
     fi
     [[ "${#sudo_command[@]}" -gt 0 ]] || return 1
     if [ "$USER_ID" -eq 0 ]; then
-        "$@" || result=$?
+        ui_run_logged "$1" "$@" || result=$?
     elif [ "$HAS_SUDO" -eq 0 ]; then
         log_warn "无法运行 $1：需要 root 或 sudo 权限。"
         return 2
-    elif [ "$INTERACTIVE" -eq 1 ]; then
-        "${sudo_command[@]}" "$@" || result=$?
-    elif sudo -n true 2>/dev/null; then
+    elif [[ "$INTERACTIVE" == 1 && "$UI_PAGED" == 0 ]]; then
         "${sudo_command[@]}" "$@" || result=$?
     else
-        log_warn "无法运行 $1：当前非交互模式下 sudo 不可用。"
-        return 2
+        if ! sudo -n true 2>/dev/null; then
+            if [[ "$INTERACTIVE" == 0 ]]; then
+                log_warn "无法运行 $1：当前非交互模式下 sudo 不可用。"
+                return 2
+            fi
+            ui_suspend
+            sudo -v || result=$?
+            ui_resume
+            if [[ "$result" != 0 ]]; then
+                log_warn "无法运行 $1：sudo 授权未完成。"
+                return 2
+            fi
+        fi
+        ui_run_logged "$1" "${sudo_command[@]}" "$@" || result=$?
     fi
     if [ "$result" -ne 0 ]; then
         log_error "命令失败（退出码 ${result}）：$*"
@@ -90,6 +100,7 @@ ensure_packages() {
         fi
         missing+=("$(package_name "$cmd" "$PACKAGE_MANAGER")")
         commands+=("$cmd")
+        if [[ "${RECORD_PACKAGE_RESULTS:-1}" == 1 ]]; then ui_item_running "$cmd" "$phase"; fi
     done
     [[ "${#missing[@]}" -gt 0 ]] || return 0
     if [ "$PACKAGE_MANAGER" = none ]; then
@@ -118,7 +129,7 @@ ensure_packages() {
             pacman) run_privileged pacman -S --needed --noconfirm "${missing[@]}" || result=$? ;;
             zypper) run_privileged zypper --non-interactive install "${missing[@]}" || result=$? ;;
             apk) run_privileged apk add "${missing[@]}" || result=$? ;;
-            brew) run_brew install "${missing[@]}" || result=1 ;;
+            brew) ui_run_logged 'brew install' run_brew install "${missing[@]}" || result=1 ;;
         esac
         if [[ "$result" == 1 && "$phase" == '安装软件包' && "${#commands[@]}" -gt 1 ]]; then
             log_warn '批量安装未全部成功，回退逐个安装以定位失败项。'
@@ -135,6 +146,9 @@ ensure_packages() {
             if [ "$HAS_SUDO" -eq 0 ]; then
                 reason='当前用户不是 root，且没有 sudo。'
                 action='请由具备权限的账户安装所需软件包后重试。'
+            elif [[ "$INTERACTIVE" == 1 ]]; then
+                reason='sudo 授权未完成。'
+                action='请检查 sudo 权限后重试。'
             else
                 reason='非交互模式下 sudo 不可用。'
                 action='请在终端中去掉 --non-interactive 后重试，以便输入 sudo 密码。'

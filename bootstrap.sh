@@ -11,6 +11,8 @@ source "$ROOT_DIR/lib/tool_releases.sh"
 # Checked independently to keep ShellCheck from reanalyzing reports in each caller.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/lib/inspect.sh"
+# shellcheck source=/dev/null
+source "$ROOT_DIR/lib/ui.sh"
 
 usage() {
     cat <<'EOF'
@@ -29,6 +31,9 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
                     Comma-separated names, or all (default). Requires dotfiles.
   --status          Inspect the selected modules and current environment (read-only)
   --dry-run         Preview actions for the selected configuration and live host (read-only)
+  -v, --verbose     Stream command output and installation progress
+  --plain           Use line-oriented installation progress
+  --log-file FILE   Write the installation log to FILE
   --non-interactive Run without prompts; required for installs with non-terminal stdin
   --allow-remote    Authorize direct upstream downloads and execution:
                     clashctl and its Mihomo/yq components;
@@ -53,6 +58,7 @@ Examples:
 
 Command-line options override the selected config regardless of argument order.
 Interactive runs show the installation plan and ask for confirmation.
+When needed, the same prompt also authorizes or skips direct upstream downloads.
 Status and dry-run work with non-terminal stdin without --non-interactive.
 EOF
 }
@@ -76,14 +82,16 @@ parse_args() {
     CONFIG_FILE="$ROOT_DIR/config/default.conf"
     INTERACTIVE=1
     ACTION=install
+    UI_VERBOSE=0 UI_PLAIN=0 UI_LOG_FILE_EXPLICIT='' REMOTE_AUTH_DECIDED=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --config|--modules|--tools|--dotfiles|--conflict|--mirror-profile)
+            --config|--modules|--tools|--dotfiles|--conflict|--mirror-profile|--log-file)
                 if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == --* ]]; then
                     log_error "$1 requires a value"; return 1
                 fi
                 case "$1" in
                     --config) CONFIG_FILE=$2 ;;
+                    --log-file) UI_LOG_FILE_EXPLICIT=$2 ;;
                     --modules|--tools|--dotfiles)
                         local item values=$2 choices
                         case "$1" in
@@ -123,6 +131,8 @@ parse_args() {
                 ;;
             --non-interactive) INTERACTIVE=0; shift ;;
             --allow-remote) remote_override=1; shift ;;
+            -v|--verbose) UI_VERBOSE=1; shift ;;
+            --plain) UI_PLAIN=1; shift ;;
             --status|--dry-run)
                 if [[ -n "$inspect_action" && "$inspect_action" != "${1#--}" ]]; then
                     log_error '--status and --dry-run cannot be combined'
@@ -160,6 +170,41 @@ parse_args() {
             ;;
     esac
     return 0
+}
+
+modules_may_install_homebrew() {
+    [[ " $MODULES " == *' homebrew '* && "$USER_ID" != 0 &&
+        ( "$OS" == macos || "$IN_CONTAINER" == 0 ) ]] && ! find_brew >/dev/null
+}
+
+modules_may_need_remote() {
+    local tool
+    case " $MODULES " in
+        *' antidote '*|*' powerlevel10k '*) return 0 ;;
+    esac
+    if [[ "$OS" == linux && " $MODULES " == *' clash '* ]] || modules_may_install_homebrew; then return 0; fi
+    [[ " $MODULES " == *' tools '* ]] || return 1
+    for tool in $TOOLS; do
+        have "$tool" && continue
+        case "$OS:$tool" in
+            linux:gh|linux:eza) return 0 ;;
+            *:zellij) [[ "$PACKAGE_MANAGER" != pacman ]] || continue ;;
+            *:uv|*:yq) ;;
+            *) continue ;;
+        esac
+        if [[ "$USER_ID" == 0 ]] || ! have brew; then return 0; fi
+    done
+    return 1
+}
+
+modules_may_need_sudo() {
+    if [[ "$OS" == linux && "$PACKAGE_MANAGER" != none && "$PACKAGE_MANAGER" != brew ]]; then
+        case " $MODULES " in
+            *' clash '*|*' base '*|*' antidote '*|*' powerlevel10k '*) return 0 ;;
+            *' tools '*) if [[ -n "$TOOLS" ]]; then return 0; fi ;;
+        esac
+    fi
+    [[ "$OS" == macos || "$HOMEBREW_USER_PREFIX" == 0 ]] && modules_may_install_homebrew
 }
 
 print_install_plan() {
@@ -220,8 +265,10 @@ print_install_plan() {
     fi
     if [[ "$ALLOW_REMOTE" == 1 ]]; then
         log_info '上述内容：已授权直接下载并执行或加载。'
+    elif [[ "$INTERACTIVE" == 1 ]]; then
+        log_info '上述内容：未预先授权；可在开始前统一授权或跳过上游下载。'
     else
-        log_info '上述内容：未预先授权；交互时确认来源，非交互时跳过对应的直接下载安装步骤。'
+        log_info '上述内容：未授权，将跳过对应的直接下载安装步骤。'
     fi
     log_info '包管理器安装、本地配置部署不受此授权限制；已安装的组件仍可复用。'
     case " $MODULES " in
@@ -236,7 +283,7 @@ print_install_plan() {
 print_install_summary() {
     local elapsed=$1 index item state completed=0 partial=0 skipped=0 failures=0
     local retry_modules='' zsh_config_ready=0 git_config_ready=0 clash_failed=0
-    local module executed_modules='' not_run='' issues=0 backups=0 shown_actions action
+    local module executed_modules='' not_run='' issues=0 backups=0 shown_actions action error_tail line
     local shell_changed=0 clash_note='' clash_last_state=''
     for ((index=0; index<MODULE_COUNT; index++)); do
         executed_modules="${executed_modules:+$executed_modules }${MODULE_IDS[$index]}"
@@ -303,6 +350,12 @@ print_install_summary() {
                 printf '  '
                 print_status "${RESULT_STATES[$item]}"
                 printf ' %s / %s：%s\n' "$(module_label "${MODULE_IDS[$index]}")" "${RESULT_LABELS[$item]}" "${RESULT_DETAILS[$item]}"
+                error_tail=${RESULT_ERROR_TAILS[$item]:-}
+                if [[ -n "$error_tail" ]]; then
+                    while IFS= read -r line; do
+                        printf '    %s\n' "$line"
+                    done <<< "$error_tail"
+                fi
                 action=${RESULT_ACTIONS[$item]}
                 if [[ -n "$action" ]]; then
                     case "$shown_actions" in
@@ -362,6 +415,9 @@ print_install_summary() {
         [[ "$INTERACTIVE" != 0 ]] || printf ' --non-interactive'
         printf '\n'
     fi
+    if [[ -n "$UI_LOG_FILE" && -e "$UI_LOG_FILE" ]]; then
+        printf '\n完整日志：%s\n' "$UI_LOG_FILE"
+    fi
     printf '\n'
     if [[ "$failures" != 0 ]]; then
         print_styled '31' '安装存在错误（退出码 1）。'
@@ -386,7 +442,8 @@ main() {
     export XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
     detect_system "$ACTION" || return 1
-    local module answer result failed=0 total=0 started module_started first item successful pending errors state elapsed
+    local module answer confirm_remote=0 result failed=0 total=0 started module_started first item successful pending errors state elapsed
+    local stop_after_clash=0
     local execution_order='clash base homebrew antidote powerlevel10k tools dotfiles shell'
     if [ "$OS" = macos ]; then execution_order='clash homebrew base antidote powerlevel10k tools dotfiles shell'; fi
     case "$ACTION" in
@@ -401,14 +458,25 @@ main() {
     printf '\n'
     if [[ -z "$MODULES" ]]; then log_info '未选择安装模块，无需执行。'; return 0; fi
     if [ "$INTERACTIVE" -eq 1 ]; then
-        printf '按以上配置继续安装？[y/N] '
-        IFS= read -r answer || return 1
-        case "$answer" in
-            y|Y|yes|YES) ;;
+        if [[ "$ALLOW_REMOTE" == 0 ]] && modules_may_need_remote; then
+            confirm_remote=1
+            printf '继续安装并授权上游下载？[y/s/N]（s 跳过上游下载） '
+        else
+            printf '按以上配置继续安装？[y/N] '
+        fi
+        IFS= read -r answer || answer=''
+        case "$confirm_remote:$answer" in
+            1:y|1:Y|1:yes|1:YES) ALLOW_REMOTE=1 ;;
+            1:s|1:S|1:skip|1:SKIP|0:y|0:Y|0:yes|0:YES) ;;
             *) log_info '已取消安装。'; return 0 ;;
         esac
+        REMOTE_AUTH_DECIDED=1
+        if [[ "$USER_ID" != 0 && "$HAS_SUDO" == 1 ]] && modules_may_need_sudo; then
+            sudo -v || log_warn '未能预先验证 sudo，继续安装。'
+        fi
     fi
     reset_results
+    ui_init "$execution_order"
     MODULE_COUNT=0
     MODULE_IDS=() MODULE_STATES=() MODULE_TIMES=()
     for module in $MODULES; do total=$((total + 1)); done
@@ -420,11 +488,15 @@ main() {
         CURRENT_MODULE=$module
         first=$RESULT_COUNT
         module_started=$SECONDS
-        {
-            printf '\n'
-            print_styled '1;34' "[$((MODULE_COUNT + 1))/$total] $(module_label "$module") ($module)"
-            printf ' · 开始\n'
-        } >&2
+        if [[ "$UI_PAGED" == 1 ]]; then
+            ui_page_begin "$module"
+        else
+            {
+                printf '\n'
+                print_styled '1;34' "[$((MODULE_COUNT + 1))/$total] $(module_label "$module") ($module)"
+                printf ' · 开始\n'
+            } >&2
+        fi
         result=0
         "module_$module" || result=$?
         elapsed=$((SECONDS - module_started))
@@ -450,18 +522,26 @@ main() {
         MODULE_IDS[$MODULE_COUNT]=$module
         MODULE_STATES[$MODULE_COUNT]=$state
         MODULE_TIMES[$MODULE_COUNT]=$elapsed
-        MODULE_COUNT=$((MODULE_COUNT + 1))
-        {
-            print_status "$state"
-            printf ' %s · %ss\n' "$(module_label "$module")" "$elapsed"
-        } >&2
         if [[ "$module" == clash && "$OS" == linux && "$state" != complete ]]; then
-            MODULE_STATES[$((MODULE_COUNT - 1))]=failed
+            MODULE_STATES[$MODULE_COUNT]=failed
             failed=1
-            log_error 'Clash 尚未就绪，后续模块未执行。修复后重跑，或在配置中关闭 clash。'
-            break
+            stop_after_clash=1
         fi
+        if [[ "$UI_PAGED" == 1 ]]; then
+            ui_page_end "${MODULE_STATES[$MODULE_COUNT]}" "$elapsed"
+        else
+            {
+                print_status "$state"
+                printf ' %s · %ss\n' "$(module_label "$module")" "$elapsed"
+            } >&2
+        fi
+        MODULE_COUNT=$((MODULE_COUNT + 1))
+        if [[ "$stop_after_clash" == 1 ]]; then break; fi
     done
+    ui_finish
+    if [[ "$stop_after_clash" == 1 ]]; then
+        log_error 'Clash 尚未就绪，后续模块未执行。修复后重跑，或在配置中关闭 clash。'
+    fi
     if [[ -n "${CLASH_CLEANUP_HOME:-}" ]]; then
         if ! cleanup_clash; then
             failed=1
@@ -478,6 +558,7 @@ main() {
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     CLASH_CLEANUP_HOME=''
     trap 'status=$?; trap - EXIT; trap "" HUP INT TERM
+        ui_cleanup
         if [[ -n "$CLASH_CLEANUP_HOME" ]] && ! cleanup_clash; then
             [[ "$status" != 0 ]] || status=1
         fi

@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 
 run_homebrew_installer() {
-    if [[ "$INTERACTIVE" == 0 ]]; then
+    if [[ "$UI_PAGED" == 1 ]]; then
+        local UI_INTERACTIVE_INSTALLER=0
+        if [[ -w "${1:-}" ]] || sudo -n true 2>/dev/null; then
+            local -x NONINTERACTIVE=1
+        else
+            UI_INTERACTIVE_INSTALLER=1
+        fi
+    elif [[ "$INTERACTIVE" == 0 ]]; then
         local -x NONINTERACTIVE=1
     fi
     if [[ "${MIRROR_PROFILE:-direct}" == cn ]]; then
@@ -21,7 +28,7 @@ mirrored_portable_ruby_available() {
     local domain=${HOMEBREW_ARTIFACT_DOMAIN:-https://mirrors.ustc.edu.cn/homebrew-bottles}
     checksum=$(awk -F= '$1 == "ruby_SHA" { print $2; exit }' <<< "$1")
     [[ "$checksum" =~ ^[[:xdigit:]]{64}$ ]] &&
-        curl -fsIL --connect-timeout 8 --max-time 15 --retry 2 \
+        ui_run_logged '检查 Homebrew Portable Ruby 镜像' curl -fsIL --connect-timeout 8 --max-time 15 --retry 2 \
             "$domain/v2/homebrew/core/portable-ruby/blobs/sha256:$checksum" >/dev/null
 }
 
@@ -37,7 +44,7 @@ select_mirrored_linuxbrew_revision() {
     while IFS= read -r revision; do
         metadata=$(git -C "$prefix" show "$revision:$ruby_metadata" 2>/dev/null) || continue
         if mirrored_portable_ruby_available "$metadata"; then
-            git -C "$prefix" checkout --quiet --detach "$revision" || return 1
+            ui_run_logged '切换 Homebrew 提交' git -C "$prefix" checkout --quiet --detach "$revision" || return 1
             log_info "USTC 镜像已提供所需的 portable Ruby，使用 Homebrew 提交 ${revision}。"
             return 0
         fi
@@ -56,12 +63,12 @@ install_personal_linuxbrew() {
         brew_remote=https://mirrors.ustc.edu.cn/brew.git
         depth=128
     fi
-    approve_remote "Homebrew（个人目录 ${prefix}）" "$brew_remote" || return $?
+    approve_remote "Homebrew（个人目录 ${prefix}）" "$brew_remote" Homebrew || return $?
     mkdir -m 0700 -- "$prefix" || {
         record_result failed Homebrew "无法创建个人目录：$prefix"
         return 1
     }
-    if ! run_git_download git clone --depth "$depth" "$brew_remote" "$prefix"; then
+    if ! ui_run_logged '克隆 Homebrew' run_git_download git clone --depth "$depth" "$brew_remote" "$prefix"; then
         rm -rf -- "$prefix"
         record_result failed Homebrew "无法克隆 Homebrew 到个人目录：$prefix" '检查 Git 错误和网络后重试。'
         return 1
@@ -75,6 +82,7 @@ install_personal_linuxbrew() {
 
 module_homebrew() {
     local prefix parent result=0 variant='' user_prefix_advice=''
+    ui_item_running Homebrew
     if [[ "$USER_ID" == 0 ]]; then
         record_result skipped Homebrew '当前以 root 身份运行。' '使用系统包管理器；如需 Homebrew，请在受支持的宿主机上以普通用户运行。'
         return 2
@@ -143,7 +151,7 @@ module_homebrew() {
             record_result skipped Homebrew "$prefix 需要提权，但非交互 sudo 不可用。" "去掉 --non-interactive，以便输入 sudo 密码。$user_prefix_advice"
             return 2
         fi
-        run_homebrew_installer || return $?
+        run_homebrew_installer "$parent" || return $?
     fi
     activate_brew || {
         record_result failed Homebrew '安装已退出，但 brew 环境仍无法加载。' "检查上方安装输出及安装目录 ${prefix}。"

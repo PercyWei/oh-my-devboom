@@ -5,7 +5,9 @@ module_powerlevel10k() {
     local theme_commit gitstatus_version
     local daemon_dir="$XDG_DATA_HOME/oh-my-devboom/gitstatus"
     local platform sha256_key sha256 daemon daemon_url staging checksum result=0 RECORD_PACKAGE_RESULTS=0
+    local remote_label=Powerlevel10k
 
+    ui_item_running Powerlevel10k
     if ! theme_commit=$(read_pin POWERLEVEL10K_COMMIT) || ! gitstatus_version=$(read_pin GITSTATUS_VERSION); then
         record_result failed Powerlevel10k '无法从 config/pins.env 读取主题固定提交或 gitstatus 版本。'
         return 1
@@ -22,6 +24,7 @@ module_powerlevel10k() {
             return 2
         fi
         record_result ready Powerlevel10k "固定提交 ${theme_commit:0:7}；$theme_dir"
+        remote_label=gitstatusd
     fi
     # SHA256 comes from gitstatus/install.info at the pinned Powerlevel10k commit.
     case "$OS:$ARCH" in
@@ -68,7 +71,7 @@ module_powerlevel10k() {
         fi
     fi
     approve_remote 'Powerlevel10k 与 gitstatusd' \
-        "https://github.com/romkatv/powerlevel10k/tree/${theme_commit}；$daemon_url" || return $?
+        "https://github.com/romkatv/powerlevel10k/tree/${theme_commit}；$daemon_url" "$remote_label" || return $?
     mkdir -p "$XDG_DATA_HOME/oh-my-devboom" "$daemon_dir" || {
         record_result failed Powerlevel10k "无法创建安装目录：$XDG_DATA_HOME/oh-my-devboom、$daemon_dir" '检查目录权限和可用磁盘空间。'
         return 1
@@ -80,7 +83,7 @@ module_powerlevel10k() {
         }
         if ! git init -q "$staging" ||
             ! git -C "$staging" remote add origin https://github.com/romkatv/powerlevel10k.git ||
-            ! run_git_download git -C "$staging" fetch --depth 1 origin "$theme_commit" ||
+            ! ui_run_logged '获取 Powerlevel10k' run_git_download git -C "$staging" fetch --depth 1 origin "$theme_commit" ||
             ! git -C "$staging" checkout -q --detach "$theme_commit"; then
             rm -rf -- "$staging"
             record_result failed Powerlevel10k "获取或检出固定提交 ${theme_commit:0:7} 失败。" '检查上方 Git 错误、网络和 github_proxy；下载过慢时可调整 git_timeout。'
@@ -94,6 +97,7 @@ module_powerlevel10k() {
         record_result installed Powerlevel10k "固定提交 ${theme_commit:0:7}；$theme_dir"
     fi
     if [[ ! -x "$daemon_dir/$daemon" ]]; then
+        ui_item_running gitstatusd
         staging="$(mktemp -d "$daemon_dir/install.XXXXXX")" || {
             record_result failed gitstatusd "无法在 $daemon_dir 创建临时目录。" '检查安装目录权限和可用磁盘空间。'
             return 1
@@ -119,7 +123,7 @@ module_powerlevel10k() {
             rm -rf -- "$staging"
             return 1
         fi
-        if ! tar -xzf "$staging/archive.tar.gz" -C "$staging" "$daemon" ||
+        if ! ui_run_logged '解压 gitstatusd' tar -xzf "$staging/archive.tar.gz" -C "$staging" "$daemon" ||
             ! chmod +x "$staging/$daemon" ||
             ! mv -- "$staging/$daemon" "$daemon_dir/$daemon"; then
             rm -rf -- "$staging"

@@ -100,6 +100,7 @@ shell_change_unavailable() {
 module_shell() {
     local account current_shell target result=0
     local shells_file=${SHELLS_FILE:-/etc/shells}
+    ui_item_running '登录 Shell'
     account=$(id -un) || {
         record_result failed '登录 Shell' '无法识别当前执行账户。'
         return 1
@@ -125,9 +126,11 @@ module_shell() {
         return $?
     fi
     if [[ "$INTERACTIVE" == 1 ]]; then
+        ui_suspend
         chsh -s "$target" "$account" || result=1
+        ui_resume
     elif [[ "$USER_ID" == 0 ]]; then
-        chsh -s "$target" "$account" </dev/null || result=1
+        ui_run_logged '登录 Shell' chsh -s "$target" "$account" </dev/null || result=1
     else
         run_privileged chsh -s "$target" "$account" </dev/null || result=$?
     fi

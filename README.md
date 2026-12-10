@@ -33,7 +33,9 @@ config_file = /root/clash.yaml
 bash bootstrap.sh --config config/local.conf
 ```
 
-入口会检测环境并展示安装清单，提示所选模块之间缺少的依赖或配置接入。交互安装会请求确认，结束后汇总完成、跳过和失败项。退出码为 `0` 时仍可能有未完成项，请查看摘要。
+入口会检测环境并展示安装清单，提示所选模块之间缺少的依赖或配置接入。交互安装在开始前统一确认是否继续及是否授权上游下载。可能需要提权时，会在进入安装界面前尝试验证 sudo。
+
+支持全屏显示的终端会按模块分页展示进度、检查项和最近的命令输出。安装结束后回到普通终端并显示摘要和日志路径。退出码为 `0` 时仍可能有未完成项，请查看摘要。
 
 请以实际使用环境的账户运行；`sudo bash bootstrap.sh` 会配置 root 账户。
 
@@ -136,7 +138,21 @@ Hub 示例要求已安装 Zsh；全新环境可将模块列表改为 `base,tools
 
 > `--non-interactive` 仅关闭输入提示，**不代表授权远程下载**。直接上游下载需设置 `allow_remote=true` 或传入 `--allow-remote`；未授权时交互确认，非交互跳过。包管理器安装、本地配置部署和已有组件复用不受此限制。Linux 启用 Clash 时，代理未就绪仍会停止后续安装。
 
-授权范围包括 clashctl 及 Mihomo/yq、Homebrew/uv 安装器、个人 Linuxbrew 仓库、Antidote 及插件清单中的插件、Powerlevel10k/gitstatusd、Zellij 和 yq 发布包，以及 Linux 的 gh/eza 备用发布包。安装前会展示具体来源。
+所选模块可能需要直接上游下载且尚未授权时，交互安装显示 `[y/s/N]`。`y` 授权并继续，`s` 跳过需要授权的步骤，`N` 或回车取消。预先授权或无需此类下载时，只需确认是否继续。
+
+授权范围包括 clashctl 及 Mihomo/yq、Homebrew/uv 安装器、个人 Linuxbrew 仓库、Antidote 及插件清单中的插件、Powerlevel10k/gitstatusd、Zellij 和 yq 发布包，以及 Linux 的 gh/eza 备用发布包。安装清单会说明授权范围。
+
+### 安装进度与日志
+
+终端至少为 60 列、16 行，且标准错误连接终端时，默认启用全屏分页进度。CI 和 `TERM=dumb` 环境使用逐行输出。需要输入密码等交互时，安装器暂时返回普通终端，结束后恢复进度。
+
+| 参数 | 用途 |
+| --- | --- |
+| `-v` / `--verbose` | 使用逐行进度并实时显示命令输出 |
+| `--plain` | 使用逐行安装进度 |
+| `--log-file FILE` | 将安装日志写入指定文件，可与任一显示模式搭配 |
+
+全屏安装的日志默认保存在 `${XDG_CACHE_HOME:-$HOME/.cache}/oh-my-devboom/logs/install-YYYYMMDD-HHMMSS.log`。逐行模式可通过 `--log-file` 保存安装日志。`--status` 和 `--dry-run` 始终只读。
 
 ### 安装配置文件
 
@@ -370,7 +386,7 @@ bash bootstrap.sh --non-interactive --modules tools,dotfiles --tools fzf --dotfi
 <details>
 <summary>下载失败或摘要中有跳过项？</summary>
 
-按摘要中的原因处理，再使用附带的重试命令。Git 下载默认限时 600 秒，可调整 `[options] git_timeout`，并检查网络与代理。退出码 `0` 不代表所有组件完成；需要保留日志时，可在安装命令后追加 `> install.log 2>&1`。
+按摘要中的原因处理，再使用附带的重试命令。Git 下载默认限时 600 秒，可调整 `[options] git_timeout`，并检查网络与代理。可通过 `--log-file install.log` 保存日志供排查。
 
 </details>
 
@@ -379,7 +395,7 @@ bash bootstrap.sh --non-interactive --modules tools,dotfiles --tools fzf --dotfi
 ```text
 bootstrap.sh             # 安装入口
 modules/                 # 功能模块
-lib/                     # 系统检测、下载、包管理与配置部署
+lib/                     # 系统检测、下载、包管理、配置部署与安装进度
 config/                  # 安装配置和程序配置
 config/pins.env           # 固定版本、提交与发布包 SHA-256
 scripts/update-pins.sh   # 固定版本维护

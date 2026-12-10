@@ -40,7 +40,7 @@ install_zellij() {
         return 2
     fi
     url="https://github.com/zellij-org/zellij/releases/download/$version/zellij-$target.tar.gz"
-    approve_remote "Zellij $version" "$url" || return $?
+    approve_remote "Zellij $version" "$url" zellij || return $?
     ensure_packages tar || return $?
     if ! have sha256sum && ! have shasum; then
         record_result skipped Zellij '缺少 SHA256 校验工具，发布包未安装。' \
@@ -77,7 +77,7 @@ install_zellij() {
         rm -rf -- "$staging"
         return 1
     fi
-    if ! tar -xzf "$staging/archive.tar.gz" -C "$staging" zellij; then
+    if ! ui_run_logged '解压 Zellij' tar -xzf "$staging/archive.tar.gz" -C "$staging" zellij; then
         record_result failed Zellij '发布包解压失败，未安装二进制文件。' '检查上方 tar 错误及磁盘空间后重试。'
         rm -rf -- "$staging"
         return 1
@@ -87,7 +87,7 @@ install_zellij() {
         rm -rf -- "$staging"
         return 1
     fi
-    if ! "$staging/zellij" --version >/dev/null; then
+    if ! ui_run_logged '检查 Zellij' "$staging/zellij" --version >/dev/null; then
         record_result failed Zellij '下载的二进制无法运行，尚未安装。' \
             '检查上方执行错误、当前平台及系统运行环境后重试。'
         rm -rf -- "$staging"
@@ -103,9 +103,14 @@ install_zellij() {
     record_result installed Zellij "$version 已校验并安装到 $HOME/.local/bin/zellij。"
 }
 
+download_fzf_package() (
+    cd "$1" && apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 download "fzf=$2"
+)
+
 prepare_fzf_shell_integration() {
     local target="$XDG_DATA_HOME/oh-my-devboom/fzf" version fzf_path package_version
     local scripts=/usr/share/doc/fzf/examples staging='' result=0 archives
+    ui_item_running 'fzf Zsh 集成'
     version=$(fzf --version) || {
         record_result failed 'fzf Zsh 集成' '无法读取 fzf 版本，未准备补全和快捷键。' '检查 fzf --version 的输出后重试。'
         return 1
@@ -157,10 +162,9 @@ prepare_fzf_shell_integration() {
         if [[ ! -r "$scripts/completion.zsh" || ! -r "$scripts/key-bindings.zsh" ]]; then
             # APT 校验来源并提取已安装版本，补齐精简容器缺失的文档文件。
             log_info "从 APT 仓库下载 fzf=${package_version}，提取匹配的 Zsh 集成脚本。"
-            if (cd "$staging" && apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
-                download "fzf=$package_version"); then
+            if ui_run_logged "下载 fzf=$package_version" download_fzf_package "$staging" "$package_version"; then
                 archives=("$staging"/*.deb)
-                dpkg-deb -x "${archives[0]}" "$staging/package" || {
+                ui_run_logged '解压 fzf 软件包' dpkg-deb -x "${archives[0]}" "$staging/package" || {
                     record_result failed 'fzf Zsh 集成' "无法解压 fzf=$package_version 的 APT 包。" \
                         '检查上方 dpkg-deb 错误及磁盘空间后重试。'
                     result=1
@@ -260,6 +264,10 @@ module_tools() {
     fi
     if [[ "${#dedicated_tools[@]}" -gt 0 ]]; then
         for tool in "${dedicated_tools[@]}"; do
+            case "$tool" in
+                gh|eza) if have "$tool"; then continue; fi ;;
+            esac
+            ui_item_running "$tool"
             result=0
             case "$tool" in
                 uv)
@@ -284,7 +292,7 @@ module_tools() {
                     if ! have uv; then
                         record_result skipped "$tool" '缺少 uv，未安装。' '先完成 uv 安装后重试 tools 模块。'
                         result=2
-                    elif run_uv_tool_install "$tool"; then
+                    elif ui_run_logged "uv tool install $tool" run_uv_tool_install "$tool"; then
                         if have "$command_name"; then
                             record_result installed "$tool" "已通过 uv 隔离安装，命令路径：$(command -v "$command_name")"
                         else
@@ -299,8 +307,8 @@ module_tools() {
                     ;;
                 zellij) install_zellij || result=$? ;;
                 yq) install_yq || result=$? ;;
-                gh) if ! have gh; then install_gh_with_fallback "$release_package_status" || result=$?; fi ;;
-                eza) if ! have eza; then install_eza_with_fallback "$release_package_status" || result=$?; fi ;;
+                gh) install_gh_with_fallback "$release_package_status" || result=$? ;;
+                eza) install_eza_with_fallback "$release_package_status" || result=$? ;;
                 nvtop)
                     if [[ "$OS" == macos && "$ARCH" != aarch64 ]]; then
                         record_result skipped NVTOP "macOS 后端仅支持 Apple GPU，当前架构为 ${ARCH}。"

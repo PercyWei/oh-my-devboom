@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
 
+UI_MODE=plain
+UI_PAGED=0 UI_VERBOSE=0 UI_PLAIN=0
+UI_LOG_FILE='' UI_LOG_FILE_EXPLICIT='' UI_LAST_ERROR_TAIL=''
+REMOTE_AUTH_DECIDED=0
+
+ui_item_running() { :; }
+ui_run_logged() { shift; "$@"; }
+ui_run_download() { shift 2; "$@"; }
+ui_suspend() { :; }
+ui_resume() { :; }
+ui_log_line() { :; }
+
 # Check the descriptor actually used by each caller, including >&2 redirects.
 print_styled() {
     local color=$1 text=$2
@@ -50,6 +62,7 @@ print_status() {
 reset_results() {
     RESULT_COUNT=0
     RESULT_MODULES=() RESULT_STATES=() RESULT_LABELS=() RESULT_DETAILS=() RESULT_ACTIONS=()
+    RESULT_ERROR_TAILS=() UI_LAST_ERROR_TAIL=''
     CURRENT_MODULE=''
 }
 
@@ -60,7 +73,13 @@ record_result() {
     RESULT_LABELS[$RESULT_COUNT]=$2
     RESULT_DETAILS[$RESULT_COUNT]=$3
     RESULT_ACTIONS[$RESULT_COUNT]=${4:-}
+    if [[ "$1" == failed ]]; then RESULT_ERROR_TAILS[$RESULT_COUNT]=$UI_LAST_ERROR_TAIL; fi
     RESULT_COUNT=$((RESULT_COUNT + 1))
+    if [[ "$UI_PAGED" == 1 ]]; then
+        ui_on_record_result "$1" "$2" "$3"
+        return
+    fi
+    if [[ -n "$UI_LOG_FILE" ]]; then ui_log_line "$1" "$2：$3"; fi
     {
         printf '  '
         print_status "$1"

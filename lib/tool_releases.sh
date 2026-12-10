@@ -21,8 +21,9 @@ publish_tool_binary() {
 install_verified_tar_binary() {
     local label=$1 release=$2 url=$3 sha256=$4 member=$5 dest_name=$6 version_arg=$7
     local destination="$HOME/.local/bin/$dest_name" staging archive binary checksum result=0 error=''
+    ui_item_running "$label"
     check_tool_destination "$label" "$destination" || return $?
-    approve_remote "$label $release" "$url" || return $?
+    approve_remote "$label $release" "$url" "$label" || return $?
     RECORD_PACKAGE_RESULTS=0 ensure_packages tar || result=$?
     if [[ "$result" != 0 ]]; then
         if [[ "$result" == 2 ]]; then
@@ -52,10 +53,10 @@ install_verified_tar_binary() {
             fi
             if [[ "$result" != 0 || "${checksum%% *}" != "$sha256" ]]; then
                 error='发布包 SHA-256 校验失败。'
-            elif ! mkdir "$staging/extract" || ! tar -xzf "$archive" -C "$staging/extract" ||
+            elif ! mkdir "$staging/extract" || ! ui_run_logged "解压 $label" tar -xzf "$archive" -C "$staging/extract" ||
                  [[ ! -f "$binary" || -L "$binary" ]]; then
                 error="无法从发布包解压二进制文件：$member"
-            elif ! chmod +x "$binary" || ! "$binary" "$version_arg" >/dev/null; then
+            elif ! chmod +x "$binary" || ! ui_run_logged "检查 $label" "$binary" "$version_arg" >/dev/null; then
                 error='发布包二进制无法运行。'
             else
                 publish_tool_binary "$label" "$binary" "$destination" || result=$?
@@ -108,7 +109,7 @@ reuse_clash_yq() {
         record_result failed yq "无法在 $HOME/.local/bin 创建临时文件。"
         return 1
     fi
-    if ! cp -p -- "$clash_yq" "$staging" || ! "$staging" --version >/dev/null; then
+    if ! cp -p -- "$clash_yq" "$staging" || ! ui_run_logged '检查 yq' "$staging" --version >/dev/null; then
         record_result failed yq '复制或运行 clashctl 的 yq 失败。'
         result=1
     else

@@ -2,9 +2,18 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/output.sh"
 
-log_info() { print_styled '36' '[信息]'; printf ' %s\n' "$*"; }
-log_warn() { { print_styled '33' '[警告]'; printf ' %s\n' "$*"; } >&2; }
-log_error() { { print_styled '31' '[错误]'; printf ' %s\n' "$*"; } >&2; }
+log_info() {
+    if [[ "$UI_PAGED" == 1 ]]; then ui_log_line info "$*"; return; fi
+    print_styled '36' '[信息]'; printf ' %s\n' "$*"
+}
+log_warn() {
+    if [[ "$UI_PAGED" == 1 ]]; then ui_log_line warn "$*"; return; fi
+    { print_styled '33' '[警告]'; printf ' %s\n' "$*"; } >&2
+}
+log_error() {
+    if [[ "$UI_PAGED" == 1 ]]; then ui_log_line error "$*"; return; fi
+    { print_styled '31' '[错误]'; printf ' %s\n' "$*"; } >&2
+}
 have() { command -v "$1" >/dev/null 2>&1; }
 
 read_pin() {
@@ -98,7 +107,7 @@ run_git_download() (
 )
 
 download_file() {
-    local total_timeout=${3:-300} url=$1
+    local total_timeout=${3:-300} url=$1 download_command=()
     case "$url" in
         https://github.com/*|https://raw.githubusercontent.com/*)
             if [[ -n "${GITHUB_PROXY:-}" ]]; then
@@ -109,30 +118,43 @@ download_file() {
             ;;
     esac
     if have curl; then
-        curl --fail --location --proto '=https' --tlsv1.2 \
+        download_command=(curl)
+        if [[ "$UI_PAGED" == 1 ]]; then download_command+=(--silent --show-error); fi
+        download_command+=(--fail --location --proto '=https' --tlsv1.2
             --connect-timeout 15 --speed-limit 1 --speed-time 60 \
             --max-time "$total_timeout" --retry 2 --retry-max-time 300 \
-            --output "$2" "$url" || { log_error "Download failed or timed out: $url"; return 1; }
+            --output "$2" "$url")
     elif have wget; then
         # -T/-t also work with BusyBox wget (-t is ignored there; it does not retry).
-        wget -T 30 -t 3 -O "$2" "$url" || { log_error "Download failed or timed out: $url"; return 1; }
+        download_command=(wget)
+        if [[ "$UI_PAGED" == 1 ]]; then download_command+=(-q); fi
+        download_command+=(-T 30 -t 3 -O "$2" "$url")
     else
         log_warn 'Download requires curl or wget; select the base module first.'
         return 2
     fi
+    [[ "${#download_command[@]}" -gt 0 ]] || return 1
+    ui_run_download "$2" "下载 ${2##*/}" "${download_command[@]}" || {
+        log_error "Download failed or timed out: $url"
+        return 1
+    }
 }
 
 approve_remote() {
-    local label=$1 source_url=$2 answer
+    local label=$1 source_url=$2 answer read_status=0
     log_info "$label 来源：$source_url"
     if [ "$ALLOW_REMOTE" -eq 1 ]; then return 0; fi
-    if [ "$INTERACTIVE" -eq 0 ]; then
+    if [[ "$UI_PAGED" == 1 ]]; then label=${3:-$label}; fi
+    if [[ "$INTERACTIVE" == 0 || "$REMOTE_AUTH_DECIDED" == 1 ]]; then
         record_result skipped "$label" '未授权直接上游下载。' \
             '确认所列来源后，使用 allow_remote=true 或 --allow-remote 重试对应模块。'
         return 2
     fi
+    ui_suspend
     printf '允许从上述来源安装 %s？[y/N] ' "$label"
-    if ! IFS= read -r answer; then
+    IFS= read -r answer || read_status=$?
+    ui_resume
+    if [[ "$read_status" != 0 ]]; then
         record_result skipped "$label" '未读取到授权确认，未执行安装。'
         return 2
     fi
@@ -145,7 +167,7 @@ approve_remote() {
 run_remote_installer() {
     local label=$1 source_url=$2 installer checksum result=0
     shift 2
-    if [ "$INTERACTIVE" -eq 0 ] && [ "$ALLOW_REMOTE" -eq 0 ]; then
+    if [[ "$ALLOW_REMOTE" == 0 && ( "$INTERACTIVE" == 0 || "$REMOTE_AUTH_DECIDED" == 1 ) ]]; then
         approve_remote "$label" "$source_url"
         return $?
     fi
@@ -184,10 +206,16 @@ run_remote_installer() {
         log_warn '缺少 SHA256 工具；请在授权前检查已下载的安装脚本。'
     fi
     approve_remote "$label" "$source_url" || return $?
-    /bin/bash "$installer" "$@" || {
-        result=$?
+    if [[ "${UI_INTERACTIVE_INSTALLER:-0}" == 1 ]]; then
+        ui_suspend
+        /bin/bash "$installer" "$@" || result=$?
+        ui_resume
+    else
+        ui_run_logged "$label" /bin/bash "$installer" "$@" || result=$?
+    fi
+    if [[ "$result" != 0 ]]; then
         record_result failed "$label" "上游安装器退出码 ${result}；脚本保留在 $installer" \
             '检查上方安装器输出，处理对应错误后重试该模块。'
         return 1
-    }
+    fi
 }

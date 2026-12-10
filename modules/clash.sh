@@ -1,15 +1,78 @@
 #!/usr/bin/env bash
 
+# Use the verified archive metadata selected by module_clash.
+install_clashctl() {
+    local staging=$1 checksum component package_file package_sha256 archive_file
+    download_file "$source_url" "$staging/source.tar.gz" || return 1
+    checksum=$(sha256sum "$staging/source.tar.gz") || return 1
+    if [[ "${checksum%% *}" != "$archive_sha256" ]]; then
+        log_error 'clashctl 源码 SHA256 校验失败，未运行安装器。'
+        return 1
+    fi
+    mkdir -m 700 "$staging/archives" || return 1
+    for component in mihomo yq; do
+        case "$component" in
+            mihomo) package_file=$mihomo_file; package_sha256=$mihomo_sha256; archive_file=$mihomo_file ;;
+            yq) package_file=$yq_file; package_sha256=$yq_sha256; archive_file="yq-$yq_version-$ARCH.tar.gz" ;;
+        esac
+        log_info "下载 $component 安装包：$packages_url/$package_file"
+        download_file "$packages_url/$package_file" "$staging/archives/$archive_file" || return 1
+        checksum=$(sha256sum "$staging/archives/$archive_file") || return 1
+        if [[ "${checksum%% *}" != "$package_sha256" ]]; then
+            log_error "$component 安装包 SHA256 校验失败，未运行安装器。"
+            return 1
+        fi
+    done
+    mkdir "$staging/source" &&
+        ui_run_logged '解压 clashctl' tar -xzf "$staging/source.tar.gz" --strip-components=1 -C "$staging/source" || return 1
+    # 本仓库管理 rc，控制接口仅本地，并关闭自动面板下载。
+    awk '
+        /^detect_rc\(\) \{$/ {
+            print
+            print "    # oh-my-devboom manages Shell configuration."
+            print "    SHELL_RC_BASH= SHELL_RC_ZSH= SHELL_RC_FISH="
+            print "    return 0"
+            next
+        }
+        { print }
+    ' "$staging/source/scripts/lib/common.sh" > "$staging/common.sh" &&
+        mv "$staging/common.sh" "$staging/source/scripts/lib/common.sh" || return 1
+    # 仅本次安装使用已校验归档，跳过 yq 的 GitHub 最新版本查询。
+    awk -v yq_version="$yq_version" '
+        /^ZIP_BASE_DIR=/ {
+            print "ZIP_BASE_DIR=\"${CLASHCTL_BOOTSTRAP_ARCHIVES:-${CLASHCTL_SRC}/archives}\""
+            next
+        }
+        /^_resolve_version\(\) \{$/ {
+            print
+            print "    if [ \"$1\" = VERSION_YQ ] && [ -n \"${CLASHCTL_BOOTSTRAP_ARCHIVES:-}\" ]; then"
+            print "        VERSION_YQ=" yq_version
+            print "        VERSION_YQ_SOURCE=\"Gitee 镜像\""
+            print "        return 0"
+            print "    fi"
+            next
+        }
+        { print }
+    ' "$staging/source/scripts/preflight.sh" > "$staging/preflight.sh" &&
+        mv "$staging/preflight.sh" "$staging/source/scripts/preflight.sh" || return 1
+    sed -i 's/^external-controller:.*/external-controller: "127.0.0.1:9090"/; s/^external-ui-url:.*/external-ui-url: ""/; s/^external-ui:.*/external-ui: ""/' \
+        "$staging/source/resources/mixin.yaml.example" || return 1
+    CI=1 CLASHCTL_DOWNLOAD_TIMEOUT=300 CLASHCTL_BOOTSTRAP_ARCHIVES="$staging/archives" \
+        ui_run_logged '安装 Clash' bash "$staging/source/install.sh" --local \
+        --home "$clash_dir" --kernel mihomo --service "$service" --gh-proxy "${GITHUB_PROXY:-}" || return 1
+}
+
 module_clash() {
     local clash_dir="$XDG_DATA_HOME/clashctl"
-    local cache="$XDG_CACHE_HOME/oh-my-devboom" staging checksum service=auto
+    local cache="$XDG_CACHE_HOME/oh-my-devboom" staging service=auto
     local commit archive_sha256 mihomo_version yq_version source_url packages_url
     local mihomo_amd64_sha256 mihomo_arm64_sha256 yq_amd64_sha256 yq_arm64_sha256
-    local mihomo_file yq_file mihomo_sha256 yq_sha256 component package_file package_sha256 archive_file
+    local mihomo_file yq_file mihomo_sha256 yq_sha256
     local complete=0 result=0 RECORD_PACKAGE_RESULTS=0
     local env_file name value proxy_values=() dependencies=(curl tar gzip unzip sha256sum shuf od timeout)
     local proxy_names=(http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY)
     CLASH_PROXY_ACTIVE=0
+    ui_item_running Clash
 
     if [[ "$OS" != linux ]]; then
         record_result skipped Clash 'clashctl 仅支持 Linux，当前平台保留已有网络设置。'
@@ -73,7 +136,7 @@ module_clash() {
             *) record_result failed Clash "Gitee 安装包不支持当前架构：$ARCH"; return 1 ;;
         esac
         approve_remote "clashctl、Mihomo $mihomo_version 和 yq $yq_version" \
-            "${source_url}；$packages_url/${mihomo_file}；$packages_url/$yq_file" || return 1
+            "${source_url}；$packages_url/${mihomo_file}；$packages_url/$yq_file" Clash || return 1
     fi
 
     # 代理建立前只准备它自身所需的系统命令；Alpine 的 BusyBox 不能替代 GNU 工具。
@@ -99,66 +162,11 @@ module_clash() {
     if [[ "$complete" == 0 ]]; then
         staging=$(mktemp -d "$cache/clashctl.XXXXXX") || return 1
         [[ "$IN_CONTAINER" != 1 ]] || service='nohup'
-        if ! (
-            trap 'rm -rf -- "$staging"' EXIT
-            download_file "$source_url" "$staging/source.tar.gz" || exit 1
-            checksum=$(sha256sum "$staging/source.tar.gz") || exit 1
-            if [[ "${checksum%% *}" != "$archive_sha256" ]]; then
-                log_error 'clashctl 源码 SHA256 校验失败，未运行安装器。'
-                exit 1
-            fi
-            mkdir -m 700 "$staging/archives" || exit 1
-            for component in mihomo yq; do
-                case "$component" in
-                    mihomo) package_file=$mihomo_file; package_sha256=$mihomo_sha256; archive_file=$mihomo_file ;;
-                    yq) package_file=$yq_file; package_sha256=$yq_sha256; archive_file="yq-$yq_version-$ARCH.tar.gz" ;;
-                esac
-                log_info "下载 $component 安装包：$packages_url/$package_file"
-                download_file "$packages_url/$package_file" "$staging/archives/$archive_file" || exit 1
-                checksum=$(sha256sum "$staging/archives/$archive_file") || exit 1
-                if [[ "${checksum%% *}" != "$package_sha256" ]]; then
-                    log_error "$component 安装包 SHA256 校验失败，未运行安装器。"
-                    exit 1
-                fi
-            done
-            mkdir "$staging/source" &&
-                tar -xzf "$staging/source.tar.gz" --strip-components=1 -C "$staging/source" || exit 1
-            # 本仓库管理 rc，控制接口仅本地，并关闭自动面板下载。
-            awk '
-                /^detect_rc\(\) \{$/ {
-                    print
-                    print "    # oh-my-devboom manages Shell configuration."
-                    print "    SHELL_RC_BASH= SHELL_RC_ZSH= SHELL_RC_FISH="
-                    print "    return 0"
-                    next
-                }
-                { print }
-            ' "$staging/source/scripts/lib/common.sh" > "$staging/common.sh" &&
-                mv "$staging/common.sh" "$staging/source/scripts/lib/common.sh" || exit 1
-            # 仅本次安装使用已校验归档，跳过 yq 的 GitHub 最新版本查询。
-            awk -v yq_version="$yq_version" '
-                /^ZIP_BASE_DIR=/ {
-                    print "ZIP_BASE_DIR=\"${CLASHCTL_BOOTSTRAP_ARCHIVES:-${CLASHCTL_SRC}/archives}\""
-                    next
-                }
-                /^_resolve_version\(\) \{$/ {
-                    print
-                    print "    if [ \"$1\" = VERSION_YQ ] && [ -n \"${CLASHCTL_BOOTSTRAP_ARCHIVES:-}\" ]; then"
-                    print "        VERSION_YQ=" yq_version
-                    print "        VERSION_YQ_SOURCE=\"Gitee 镜像\""
-                    print "        return 0"
-                    print "    fi"
-                    next
-                }
-                { print }
-            ' "$staging/source/scripts/preflight.sh" > "$staging/preflight.sh" &&
-                mv "$staging/preflight.sh" "$staging/source/scripts/preflight.sh" || exit 1
-            sed -i 's/^external-controller:.*/external-controller: "127.0.0.1:9090"/; s/^external-ui-url:.*/external-ui-url: ""/; s/^external-ui:.*/external-ui: ""/' \
-                "$staging/source/resources/mixin.yaml.example" || exit 1
-            CI=1 CLASHCTL_DOWNLOAD_TIMEOUT=300 CLASHCTL_BOOTSTRAP_ARCHIVES="$staging/archives" \
-                bash "$staging/source/install.sh" --local \
-                --home "$clash_dir" --kernel mihomo --service "$service" --gh-proxy "${GITHUB_PROXY:-}" || exit 1
-        ); then
+        CLASH_INSTALL_STAGING=$staging
+        install_clashctl "$staging" || result=$?
+        rm -rf -- "$staging"
+        CLASH_INSTALL_STAGING=''
+        if [[ "$result" != 0 ]]; then
             record_result failed Clash "clashctl 安装未完成：$clash_dir" '检查上方下载、权限或服务错误后重试，已安装的数据会保留。'
             return 1
         fi
@@ -169,7 +177,7 @@ module_clash() {
 
     env_file=$(mktemp "$cache/clash-env.XXXXXX") || return 1
     chmod 600 "$env_file" || { rm -f -- "$env_file"; return 1; }
-    bash "$ROOT_DIR/lib/clashctl.sh" "$clash_dir" "$CLASH_CONFIG_FILE" "$env_file" || result=$?
+    ui_run_logged '启动 Clash' bash "$ROOT_DIR/lib/clashctl.sh" "$clash_dir" "$CLASH_CONFIG_FILE" "$env_file" || result=$?
     if [[ "$result" == 0 ]]; then
         while IFS= read -r -d '' value; do proxy_values+=("$value"); done < "$env_file"
     fi
@@ -189,8 +197,12 @@ module_clash() {
 
 cleanup_clash() {
     local clash_dir=$CLASH_CLEANUP_HOME result=0 CURRENT_MODULE=clash
+    if [[ -n "${CLASH_INSTALL_STAGING:-}" ]]; then
+        rm -rf -- "$CLASH_INSTALL_STAGING"
+        CLASH_INSTALL_STAGING=''
+    fi
     if [[ -f "$clash_dir/.env" && -f "$clash_dir/scripts/cmd/clashctl.sh" ]]; then
-        bash "$ROOT_DIR/lib/clashctl.sh" --stop "$clash_dir" || result=$?
+        ui_run_logged '停止 Clash' bash "$ROOT_DIR/lib/clashctl.sh" --stop "$clash_dir" || result=$?
         if [[ "$result" == 0 ]]; then
             record_result configured Clash '代理内核已停止，程序及配置保留。'
         else
