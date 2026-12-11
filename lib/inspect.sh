@@ -38,12 +38,40 @@ print_dependency_advisories() {
         { [[ "$DOTFILES_EXPLICIT" == 1 ]] || have fzf; }; then
         log_warn 'fzf 的 dotfiles 配置需要 tools 模块准备 fzf/init.zsh。'
     fi
+    warn_without_proxy
 }
 
 inspect_host_header() {
     printf '环境    %s / %s / %s · uid=%s · 包管理器=%s · 容器=%s\n' \
         "$OS" "$DISTRO" "$ARCH" "$USER_ID" "$PACKAGE_MANAGER" "$IN_CONTAINER"
-    printf '配置    %s · mirror_profile=%s · conflict=%s\n' "$CONFIG_FILE" "$MIRROR_PROFILE" "$CONFLICT_POLICY"
+    printf '配置    %s · mirror_profile=%s · conflict=%s · proxy=%s\n' "$CONFIG_FILE" "$MIRROR_PROFILE" "$CONFLICT_POLICY" "${PROXY_MODE:-none}"
+}
+
+inspect_proxy() {
+    [[ "$PROXY_MODE" == env || "$PROXY_MODE" == custom ]] || return 0
+    local detail='安装时若有 curl 将校验连通性。' missing='env 模式缺少代理 URL 和代理环境变量。'
+    print_proxy_config
+    if [[ "$PROXY_MODE" == env && -z "$PROXY_URL" ]] && ! has_proxy_env; then
+        if [[ "$ACTION" == status ]]; then
+            inspect_line missing '外部代理配置' "$missing"
+        elif [[ "$PROXY_ON_FAILURE" == fail ]]; then
+            inspect_line plan_blocked '外部代理' "$missing"
+            PLAN_BLOCKED=1
+        else
+            inspect_line plan_skip '外部代理' "$missing 后续模块将按无代理继续安装。"
+        fi
+        return 0
+    fi
+    if [[ "$ACTION" == status ]]; then
+        inspect_line ready '外部代理配置' "$detail"
+    else
+        if [[ "$PROXY_ON_FAILURE" == fail ]]; then
+            detail+='代理失败将停止后续模块。'
+        else
+            detail+='代理失败将按无代理继续后续模块。'
+        fi
+        inspect_line plan_deploy '外部代理' "$detail"
+    fi
 }
 
 inspect_line() {
@@ -496,14 +524,15 @@ inspect_tools() {
 }
 
 inspect_selected_modules() {
-    local module
+    local module blocker='外部代理'
+    if [[ "$PROXY_MODE" == clash ]]; then blocker='Clash '; fi
     local order=()
     IFS=' ' read -r -a order < <(printf '%s\n' "$1")
     [[ "${#order[@]}" -gt 0 ]] || return 0
     for module in "${order[@]}"; do
         [[ " $MODULES " == *" $module "* ]] || continue
         if [[ "$ACTION" == dry-run && "$PLAN_BLOCKED" == 1 ]]; then
-            inspect_line plan_skip "$module" 'Clash 未就绪时后续模块不会执行。'
+            inspect_line plan_skip "$module" "${blocker}未就绪时后续模块不会执行。"
             continue
         fi
         printf '\n'
@@ -520,7 +549,8 @@ inspect_selected_modules() {
 run_status_report() {
     local inspect_count_ready=0 inspect_count_missing=0 inspect_count_drift=0 inspect_count_unavailable=0
     inspect_host_header
-    if [[ -z "$MODULES" ]]; then log_info '未选择安装模块，无需检查。'; return 0; fi
+    inspect_proxy
+    if [[ -z "$MODULES" && "$PROXY_MODE" == none ]]; then log_info '未选择安装模块，无需检查。'; return 0; fi
     inspect_selected_modules "$1" || return $?
     printf '\n总计：已就绪 %s · 未安装 %s · 有差异 %s · 不适用 %s\n' \
         "$inspect_count_ready" "$inspect_count_missing" "$inspect_count_drift" "$inspect_count_unavailable"
@@ -533,7 +563,8 @@ run_dry_run_report() {
     local PLAN_POWERLEVEL10K=0 PLAN_FZF_UNREADY=0 PLAN_REMOTE=0 PLAN_TOOLS='' PLANNED_COMMANDS=''
     local PACKAGE_MANAGER=$PACKAGE_MANAGER
     inspect_host_header
-    if [[ -z "$MODULES" ]]; then
+    inspect_proxy
+    if [[ -z "$MODULES" && "$PROXY_MODE" == none ]]; then
         log_info '未选择安装模块，无需执行。'
     else
         print_dependency_advisories
@@ -642,11 +673,16 @@ inspect_clash() {
                 PLAN_CLASH_YQ=$PLAN_REMOTE
             fi
             PLAN_CLASH=1
+            if [[ "$PROXY_ON_FAILURE" == continue ]]; then log_info 'Clash 未就绪时，后续模块将按无代理继续安装。'; fi
             return 0
         fi
     fi
-    inspect_line plan_blocked Clash "$detail"
-    PLAN_BLOCKED=1
+    if [[ "$PROXY_ON_FAILURE" == fail ]]; then
+        inspect_line plan_blocked Clash "$detail"
+        PLAN_BLOCKED=1
+    else
+        inspect_line plan_skip Clash "$detail 后续模块将按无代理继续安装。"
+    fi
 }
 
 inspect_homebrew() {

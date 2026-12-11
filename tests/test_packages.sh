@@ -86,7 +86,7 @@ status=0
 ensure_packages zoxide || status=$?
 assert_equal 1 "$status" 'Package index refresh failure is not a skip'
 
-# sudo receives only the proxy variables owned by the Clash module.
+# sudo receives the set proxy variables when the installer has an active proxy.
 sudo() { printf '%s\n' "$*" >> "$TEST_ROOT/sudo.log"; }
 USER_ID=4242
 HAS_SUDO=1
@@ -107,6 +107,13 @@ assert_equal "$(printf '%s\n-n %s' '-n true' "$expected")" "$(cat "$TEST_ROOT/su
 CLASH_PROXY_ACTIVE=0
 run_privileged printf fixture
 assert_equal "$(printf '%s\n' '-n true' '-n printf fixture')" "$(cat "$TEST_ROOT/sudo.log")" 'Inactive Clash leaves the existing sudo invocation unchanged'
+: > "$TEST_ROOT/sudo.log"
+unset http_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy
+NO_PROXY='' PROXY_ACTIVE=1
+run_privileged printf fixture
+assert_equal "$(printf '%s\n' '-n true' '-n env https_proxy=http://lower-https NO_PROXY= printf fixture')" \
+    "$(cat "$TEST_ROOT/sudo.log")" 'Active external proxy forwards only set variables, including an explicit empty value'
+PROXY_ACTIVE=0
 
 ROOT_DIR=$REPO_ROOT OS=linux ARCH=x86_64
 # shellcheck source=../modules/tools.sh

@@ -53,8 +53,17 @@ apply_pin_updates() {
     ' "$updates_file" "$input_file" > "$updated_file"
 }
 
+run_git_download() {
+    UI_LAST_NETWORK_FAILURE=0
+    # Keep the failure in the installer's shell even when the UI runs the worker in a child.
+    ui_run_logged "${GIT_DOWNLOAD_LABEL:-Git 下载}" run_timed_git_download "$@" || {
+        UI_LAST_NETWORK_FAILURE=1
+        return 1
+    }
+}
+
 # Bound Git and Antidote's child Git processes without requiring GNU timeout.
-run_git_download() (
+run_timed_git_download() (
     local download_pid='' timer_pid='' helper_pid pid git_timeout=$GIT_TIMEOUT
     local -x GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=30
     if [[ -n "${GITHUB_PROXY:-}" ]]; then
@@ -108,6 +117,7 @@ run_git_download() (
 
 download_file() {
     local total_timeout=${3:-300} url=$1 download_command=()
+    UI_LAST_NETWORK_FAILURE=0
     case "$url" in
         https://github.com/*|https://raw.githubusercontent.com/*)
             if [[ -n "${GITHUB_PROXY:-}" ]]; then
@@ -136,6 +146,7 @@ download_file() {
     [[ "${#download_command[@]}" -gt 0 ]] || return 1
     ui_run_download "$2" "下载 ${2##*/}" "${download_command[@]}" || {
         log_error "Download failed or timed out: $url"
+        UI_LAST_NETWORK_FAILURE=1
         return 1
     }
 }

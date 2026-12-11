@@ -127,6 +127,10 @@ ui_setup_pages() {
     UI_PRIOR_FAILED_MODULES=0 UI_PRIOR_FAILED_ITEMS=0
     UI_PRIOR_WARN_MODULES=0 UI_PRIOR_SKIPPED_ITEMS=0
     UI_STARTED=$SECONDS
+    if [[ "${PROXY_MODE:-none}" == env || "${PROXY_MODE:-none}" == custom ]]; then
+        UI_PAGE_IDS+=(proxy)
+        UI_PAGE_STATES+=(pending)
+    fi
     for module in $1; do
         if [[ " $MODULES " == *" $module "* ]]; then
             UI_PAGE_IDS+=("$module")
@@ -150,6 +154,7 @@ ui_page_begin() {
     UI_ACTIVE_ITEM_INDEX=0 UI_PAGE_FAILED_ITEMS=0 UI_PAGE_SKIPPED_ITEMS=0
     UI_STEP_LABEL='' UI_LAST_ERROR_TAIL=''
     case "$1" in
+        proxy) ui_seed_item '外部代理' ;;
         clash) ui_seed_item Clash ;;
         base) for tool in git curl wget vim unzip zsh; do ui_seed_item "$tool"; done ;;
         homebrew) ui_seed_item Homebrew ;;

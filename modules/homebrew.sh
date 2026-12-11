@@ -68,7 +68,7 @@ install_personal_linuxbrew() {
         record_result failed Homebrew "无法创建个人目录：$prefix"
         return 1
     }
-    if ! ui_run_logged '克隆 Homebrew' run_git_download git clone --depth "$depth" "$brew_remote" "$prefix"; then
+    if ! GIT_DOWNLOAD_LABEL='克隆 Homebrew' run_git_download git clone --depth "$depth" "$brew_remote" "$prefix"; then
         rm -rf -- "$prefix"
         record_result failed Homebrew "无法克隆 Homebrew 到个人目录：$prefix" '检查 Git 错误和网络后重试。'
         return 1

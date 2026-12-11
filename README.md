@@ -20,12 +20,7 @@ cp config/default.conf config/local.conf
 
 编辑 `config/local.conf`，选择需要的模块和工具。该文件已被 Git 忽略。
 
-> **Linux 默认启用 Clash。** 在已有 `[clash]` 章节填写本地 YAML 的绝对路径；代理未就绪时，后续安装会停止。不需要安装期间代理时，将 `[modules]` 中的 `clash` 改为 `false`。macOS 自动跳过该模块。
-
-```ini
-[clash]
-config_file = /root/clash.yaml
-```
+默认使用当前网络，已有的 `https_proxy` 等环境变量会沿用。Linux 和 macOS 都可以使用自己的代理。Linux 也可以选择由安装入口托管的 Clash。详见[网络与代理](#网络与代理)。
 
 **2. 运行安装，查看结果摘要。**
 
@@ -49,11 +44,11 @@ exec zsh
 
 ## 安装内容
 
-[默认配置](config/default.conf)启用以下全部模块和工具，可逐项关闭。
+默认启用下表中除 Clash 外的模块及全部工具，可逐项调整。[默认配置](config/default.conf)
 
 | 模块 | 职责 |
 | --- | --- |
-| `clash` | 安装或复用 clashctl、Mihomo 和 yq，在 Linux 安装期间提供代理 |
+| `clash` | 可选。安装或复用 clashctl、Mihomo 和 yq，在 Linux 安装期间提供代理 |
 | `base` | 安装 git、curl、wget、vim、unzip、zsh |
 | `homebrew` | 安装或复用 Homebrew，准备命令搜索路径 |
 | `antidote` | 安装插件管理器，初始化清单并预下载插件 |
@@ -116,6 +111,11 @@ Hub 工具升级使用 `uv tool upgrade modelscope-hub huggingface-hub`。GitHub
 | `--tools LIST` | 开发工具 | 配合 `tools` 模块使用 |
 | `--dotfiles LIST` | 配置组件 | 必须启用 `dotfiles` 模块，默认选择全部组件 |
 | `--mirror-profile PROFILE` | 镜像配置 | `direct` 使用上游，`cn` 启用国内镜像 |
+| `--proxy-mode MODE` | 安装期间的代理 | `none`（默认）、`env`、`custom`、`clash` |
+| `--proxy-url URL` | 代理地址 | 支持 `http://`、`https://`、`socks5://`、`socks5h://` |
+| `--proxy-start CMD` | 自定义启动命令 | 作为一个参数传入，通常可直接选用 `custom` 模式 |
+| `--proxy-stop CMD` | 自定义关闭命令 | 可选，退出或启动失败回滚时执行 |
+| `--proxy-on-failure POLICY` | 代理未就绪时的行为 | `continue`（默认）继续后续模块，`fail` 停止安装并返回退出码 1 |
 | `--status` | 当前状态 | 只读检查所选模块及其工具和配置 |
 | `--dry-run` | 安装演练 | 根据当前环境和所选配置，只读预览安装、复用、部署和跳过等操作 |
 
@@ -136,7 +136,7 @@ bash bootstrap.sh --config config/local.conf --non-interactive --allow-remote
 
 Hub 示例要求已安装 Zsh；全新环境可将模块列表改为 `base,tools,dotfiles`。已有 `.zshrc` 需按冲突策略更新，才能加载对应片段。
 
-> `--non-interactive` 仅关闭输入提示，**不代表授权远程下载**。直接上游下载需设置 `allow_remote=true` 或传入 `--allow-remote`；未授权时交互确认，非交互跳过。包管理器安装、本地配置部署和已有组件复用不受此限制。Linux 启用 Clash 时，代理未就绪仍会停止后续安装。
+> `--non-interactive` 仅关闭输入提示，**不代表授权远程下载**。直接上游下载需设置 `allow_remote=true` 或传入 `--allow-remote`；未授权时交互确认，非交互跳过。包管理器安装、本地配置部署和已有组件复用不受此限制。
 
 所选模块可能需要直接上游下载且尚未授权时，交互安装显示 `[y/s/N]`。`y` 授权并继续，`s` 跳过需要授权的步骤，`N` 或回车取消。预先授权或无需此类下载时，只需确认是否继续。
 
@@ -162,10 +162,11 @@ Hub 示例要求已安装 Zsh；全新环境可将模块列表改为 `base,tools
 | --- | --- |
 | `[modules]` | 模块开关，使用 `true` / `false` |
 | `[tools]` | 工具开关，仅在 `tools` 模块启用时生效 |
+| `[proxy]` | `mode`、`url`、`start_cmd`、`stop_cmd` 和 `on_failure` |
 | `[clash]` | `config_file`：可读本地 YAML 的绝对路径 |
 | `[options]` | 下载授权、冲突策略、网络来源、个人 Linuxbrew、SSH 登录兜底 |
 
-指定配置文件会完整替代默认配置，未列出的模块和工具关闭。值不加引号，不展开 `~` 或 `$HOME`。命令行参数优先于配置文件。
+指定配置文件会完整替代默认配置，未列出的模块和工具关闭。读取时按文本解析，值不加外层引号。命令中的 Bash 引号和变量引用保留到实际执行时。命令行参数优先于配置文件。
 
 | `[options]` 键 | 省略时 | 作用 |
 | --- | --- | --- |
@@ -327,6 +328,39 @@ hf auth login
 
 ## 网络与代理
 
+| `[proxy] mode` | 安装期间的行为 |
+| --- | --- |
+| `none`（默认） | 使用当前网络。若已设置大小写任一 HTTP、HTTPS 或 ALL 代理变量，则沿用该代理，并在 sudo 调用时转交已设置的代理变量。 |
+| `env` | 使用 `url` 设置上述六个变量。留空时使用已有的代理环境变量。 |
+| `custom` | 在子 Bash 中执行 `start_cmd`，接收上述六个变量及 `no_proxy`、`NO_PROXY` 中的非空值。八项均为空时使用 `url`。可用该模式启动现有代理或加载其 Shell 配置。 |
+| `clash` | 启用 Linux 的托管 Clash 模块。macOS 跳过此模块。 |
+
+例如，使用已有的本地代理服务可以运行 `bash bootstrap.sh --proxy-url http://127.0.0.1:7890`。需要启动服务时，可以在个人配置中填写实际命令。
+
+```ini
+[proxy]
+mode = custom
+url = http://127.0.0.1:7890
+start_cmd = "$HOME/bin/proxy-start"
+stop_cmd = "$HOME/bin/proxy-stop"
+on_failure = continue
+```
+
+安装清单会在确认前原样显示命令。`--status` 和 `--dry-run` 仅读取配置，启动、关闭和联网探测都在实际安装时执行。`env` 和 `custom` 使用 curl 检查对 GitHub 的连通性，缺少 curl 时提示并跳过探测。
+
+`on_failure = continue` 会在代理启动或探测失败时恢复原有环境，继续安装后续模块。仅代理准备失败时，安装可以返回 0，摘要仍列出失败项。需要强制代理时设置 `on_failure = fail`。自定义代理的 `stop_cmd` 在正常退出、可捕获的中断和启动失败回滚时执行。关闭命令失败会报告错误；留空会保持已启动的代理，摘要会提醒手动关闭。
+
+无代理时，安装清单会列出可能需要访问海外站点的所选组件。实际下载失败的项目会附带代理建议，其他本地配置和系统包仍继续。若整轮都未使用代理，摘要会汇总下载失败项，并给出保留本次选项的重试命令。
+
+### Linux 托管 Clash
+
+选择 `--proxy-mode clash` 或 `--modules clash,base,tools`，并在个人配置中填写 YAML 路径。已有配置中的 `[modules] clash = true` 同样会选用 Clash，即使 `[proxy] mode` 留在默认的 `none`。显式传入 `--proxy-mode none`、`env` 或 `custom` 可以覆盖这个模块开关。配置文件中的 `clash = true` 与 `mode = env` 或 `custom` 互斥。
+
+```ini
+[clash]
+config_file = /absolute/path/to/clash.yaml
+```
+
 Linux Clash 模块使用 [clashctl](https://github.com/nelvko/clashctl)，要求 Bash 4+，安装在 `${XDG_DATA_HOME:-$HOME/.local/share}/clashctl`。
 
 安装期间的流程为：**导入本地 YAML → 启动代理并检查联网 → 执行后续安装 → 关闭内核**。报错退出或可捕获的中断也会触发关闭，程序与配置保留。
@@ -348,7 +382,7 @@ clashctl status
 
 已有完整 clashctl 安装会复用；首次安装使用已校验归档并跳过 GitHub 版本查询，系统依赖仍走发行版源。
 
-Clash 启用前，项目直接发起的 GitHub 文件下载和 Git 请求默认使用 `https://ghfast.top/`，可通过 `[options] github_proxy` 修改或置空；Git 加速需要 Git 2.31+。Clash 就绪后，本轮停用该加速前缀。
+默认配置对项目直接发起的 GitHub 文件下载和 Git 请求使用 `https://ghfast.top/`，可通过 `[options] github_proxy` 修改或置空。Git 加速需要 Git 2.31+。`env`、`custom` 或 Clash 代理就绪后，本轮停用该前缀。`astral.sh` 等非 GitHub 站点仍使用当前网络或代理。
 
 包管理器、上游安装器和 uv 内部下载不受该前缀改写。`mirror_profile = cn`（或 `--mirror-profile cn`）为 Homebrew 使用 USTC，并为 Hub 工具安装使用 TUNA 的 PyPI 和 npmmirror 的 Python 归档。选中 `uv` 配置组件可将镜像保存到用户级 `uv.toml`，保留项目 `pyproject.toml` 中 `[tool.uv]` 的优先级。安装流程不设置 `UV_CONFIG_FILE`。切换到 `direct` 后，已部署的 `brew.env` 和 `uv.toml` 仍是对应工具的用户配置，可按需自行编辑。
 

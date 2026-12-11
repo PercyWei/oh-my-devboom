@@ -27,15 +27,18 @@ module_clash() {
         2) record_result skipped Clash 'fixture denied'; return 2 ;;
     esac
     export http_proxy=http://fixture-proxy CLASH_PROXY_ACTIVE=1
+    PROXY_ACTIVE=1 PROXY_USED_IN_RUN=1
     record_result ready Clash 'fixture proxy ready'
 }
 MODULE
 cat > "$ROOT_DIR/modules/base.sh" <<'MODULE'
 module_base() {
     printf 'base\n' >> "$TEST_ROOT/modules.log"
-    if [[ "$OS" == linux ]]; then
+    if [[ "$OS" == linux && "$clash_status" == 0 ]]; then
         assert_equal 1 "$CLASH_PROXY_ACTIVE" 'Later modules see the active Clash state'
         assert_equal http://fixture-proxy "$("$BASH_BIN" -c 'printf "%s" "$http_proxy"')" 'Child commands inherit the activated proxy'
+    elif [[ "$OS" == linux ]]; then
+        assert_equal 0 "$PROXY_ACTIVE" 'Downstream modules run without the failed proxy'
     fi
     record_result ready base 'fixture base ready'
 }
@@ -46,14 +49,16 @@ module_tools() {
 }
 MODULE
 cp "$ROOT_DIR/modules/base.sh" "$ROOT_DIR/modules/tools.sh"
-for scenario in success failed denied downstream_failed macos; do
+for scenario in success failed denied continue_failed continue_denied downstream_failed macos; do
     fixture_os=linux clash_status=0 tools_status=0
+    : > "$TEST_ROOT/install.conf"
     case "$scenario" in
-        failed) clash_status=1 ;;
-        denied) clash_status=2 ;;
+        failed|continue_failed) clash_status=1 ;;
+        denied|continue_denied) clash_status=2 ;;
         downstream_failed) tools_status=1 ;;
         macos) fixture_os=macos ;;
     esac
+    case "$scenario" in failed|denied) printf '[proxy]\non_failure=fail\n' > "$TEST_ROOT/install.conf" ;; esac
     : > "$TEST_ROOT/modules.log"
     status=0
     output=$(main --config "$TEST_ROOT/install.conf" --modules tools,base,clash --tools jq --mirror-profile cn --non-interactive 2>&1) || status=$?
@@ -71,6 +76,9 @@ for scenario in success failed denied downstream_failed macos; do
                 assert_equal 1 "$status" 'A later module failure still reports failure'
                 expected=$(printf '%q' clash,tools)
                 [[ "$output" == *"--modules $expected"* ]] || fail 'Later failure retry omits Clash activation'
+            elif [[ "$scenario" == continue_* ]]; then
+                assert_equal 0 "$status" 'Default policy tolerates unavailable Clash'
+                [[ "$output" == *'Clash 未就绪，本轮按无代理继续后续模块安装。'* ]] || fail 'Missing Clash degradation notice'
             else
                 assert_equal 0 "$status" 'Ready Linux Clash or skipped macOS Clash permits later modules'
             fi

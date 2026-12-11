@@ -8,6 +8,8 @@ source "$ROOT_DIR/lib/packages.sh"
 source "$ROOT_DIR/lib/config.sh"
 source "$ROOT_DIR/lib/install_config.sh"
 source "$ROOT_DIR/lib/tool_releases.sh"
+# shellcheck source=/dev/null
+source "$ROOT_DIR/lib/proxy.sh"
 # Checked independently to keep ShellCheck from reanalyzing reports in each caller.
 # shellcheck source=/dev/null
 source "$ROOT_DIR/lib/inspect.sh"
@@ -45,6 +47,11 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
                     Package-manager installs and local config copies are unaffected.
   --conflict POLICY Override config conflicts: skip or backup before copying
   --mirror-profile PROFILE  Override mirror profile: direct or cn
+  --proxy-mode MODE Select none (default), env, custom or Linux-managed clash
+  --proxy-url URL   Set the proxy URL (http, https, socks5 or socks5h)
+  --proxy-start CMD Start an existing proxy with Bash (implies custom)
+  --proxy-stop CMD  Stop the custom proxy on exit (optional)
+  --proxy-on-failure POLICY  Continue without the proxy (default: continue), or fail
   --list-modules    Describe modules and exit
   -h, --help        Show this help and exit
 
@@ -79,19 +86,27 @@ EOF
 parse_args() {
     local modules_override='' tools_override='' dotfiles_override='' conflict_override='' remote_override=0
     local mirror_override='' inspect_action='' dotfiles_explicit=0
+    local proxy_url_override='' proxy_start_override='' proxy_stop_override='' legacy_clash=0
+    CLI_PROXY_MODE='' CLI_PROXY_ON_FAILURE=''
     CONFIG_FILE="$ROOT_DIR/config/default.conf"
     INTERACTIVE=1
     ACTION=install
     UI_VERBOSE=0 UI_PLAIN=0 UI_LOG_FILE_EXPLICIT='' REMOTE_AUTH_DECIDED=0
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --config|--modules|--tools|--dotfiles|--conflict|--mirror-profile|--log-file)
+            --config|--modules|--tools|--dotfiles|--conflict|--mirror-profile|--log-file|\
+            --proxy-mode|--proxy-url|--proxy-start|--proxy-stop|--proxy-on-failure)
                 if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == --* ]]; then
                     log_error "$1 requires a value"; return 1
                 fi
                 case "$1" in
                     --config) CONFIG_FILE=$2 ;;
                     --log-file) UI_LOG_FILE_EXPLICIT=$2 ;;
+                    --proxy-mode) CLI_PROXY_MODE=$2 ;;
+                    --proxy-url) proxy_url_override=$2 ;;
+                    --proxy-start) proxy_start_override=$2 ;;
+                    --proxy-stop) proxy_stop_override=$2 ;;
+                    --proxy-on-failure) CLI_PROXY_ON_FAILURE=$2 ;;
                     --modules|--tools|--dotfiles)
                         local item values=$2 choices
                         case "$1" in
@@ -149,6 +164,15 @@ parse_args() {
     [[ "$ACTION" == install ]] || return 0
     ACTION=${inspect_action:-install}
     load_install_config "$CONFIG_FILE" || return 1
+    if [[ " $MODULES " == *' clash '* ]]; then
+        case "$PROXY_MODE" in
+            none|'') legacy_clash=1 ;;
+            env|custom)
+                log_error "$CONFIG_FILE: [modules] clash = true conflicts with [proxy] mode = $PROXY_MODE"
+                return 1
+                ;;
+        esac
+    fi
     [[ -z "$modules_override" ]] || MODULES=$modules_override
     [[ -z "$tools_override" ]] || TOOLS=$tools_override
     if [[ -n "$dotfiles_override" ]]; then
@@ -169,6 +193,45 @@ parse_args() {
             TOOLS=$ordered_tools
             ;;
     esac
+    if [[ -n "$proxy_url_override" ]]; then set_proxy_setting url "$proxy_url_override" --proxy-url || return 1; fi
+    if [[ -n "$CLI_PROXY_ON_FAILURE" ]]; then
+        set_proxy_setting on_failure "$CLI_PROXY_ON_FAILURE" --proxy-on-failure || return 1
+    fi
+    [[ -z "$proxy_start_override" ]] || PROXY_START_CMD=$proxy_start_override
+    [[ -z "$proxy_stop_override" ]] || PROXY_STOP_CMD=$proxy_stop_override
+    if [[ -n "$CLI_PROXY_MODE" ]]; then
+        set_proxy_setting mode "$CLI_PROXY_MODE" --proxy-mode || return 1
+        if [[ "$PROXY_MODE" != clash && " $modules_override " == *' clash '* ]]; then
+            log_error "--modules clash conflicts with --proxy-mode $PROXY_MODE"
+            return 1
+        fi
+    elif [[ "$legacy_clash" == 1 ]]; then
+        PROXY_MODE=clash
+    elif [[ -n "$proxy_start_override" ]]; then
+        PROXY_MODE=custom
+    elif [[ -n "$proxy_url_override" && "${PROXY_MODE:-none}" == none ]]; then
+        PROXY_MODE='env'
+    elif [[ "${PROXY_MODE:-none}" == none && " $MODULES " == *' clash '* ]]; then
+        PROXY_MODE=clash
+    else
+        PROXY_MODE=${PROXY_MODE:-none}
+    fi
+    if [[ "$PROXY_MODE" == clash ]]; then
+        [[ " $MODULES " == *' clash '* ]] || MODULES="clash${MODULES:+ $MODULES}"
+    elif [[ " $MODULES " == *' clash '* ]]; then
+        MODULES=" $MODULES "
+        MODULES=${MODULES/ clash / }
+        MODULES=${MODULES# }
+        MODULES=${MODULES% }
+    fi
+    if [[ "$PROXY_MODE" == custom && "$PROXY_START_CMD" != *[![:space:]]* ]]; then
+        log_error 'Custom proxy mode requires [proxy] start_cmd or --proxy-start'
+        return 1
+    fi
+    if [[ -n "$proxy_stop_override" && -z "$PROXY_START_CMD" && "$PROXY_MODE" != custom ]]; then
+        log_error '--proxy-stop requires a custom proxy start_cmd or --proxy-start'
+        return 1
+    fi
     return 0
 }
 
@@ -198,6 +261,7 @@ modules_may_need_remote() {
 }
 
 modules_may_need_sudo() {
+    if [[ "$PROXY_MODE" == custom && " $PROXY_START_CMD $PROXY_STOP_CMD " == *sudo* ]]; then return 0; fi
     if [[ "$OS" == linux && "$PACKAGE_MANAGER" != none && "$PACKAGE_MANAGER" != brew ]]; then
         case " $MODULES " in
             *' clash '*|*' base '*|*' antidote '*|*' powerlevel10k '*) return 0 ;;
@@ -256,7 +320,7 @@ print_install_plan() {
     if [[ -n "$GITHUB_PROXY" ]]; then
         log_info "GitHub 加速前缀：$GITHUB_PROXY"
     else
-        log_info 'GitHub 下载：直连。'
+        log_info 'GitHub 下载：使用当前网络，未设置加速前缀。'
     fi
     log_info "Git 下载超时：${GIT_TIMEOUT} 秒"
     log_info '上游下载授权范围：clashctl 及其 Mihomo/yq 组件；Homebrew/uv 安装脚本；Antidote、use-omz、Oh My Zsh Git 及补全、自动建议、语法高亮插件；Powerlevel10k 主题、gitstatusd、Zellij 和 yq 发布包、Linux 的 gh/eza 备用发布包。'
@@ -271,18 +335,23 @@ print_install_plan() {
         log_info '上述内容：未授权，将跳过对应的直接下载安装步骤。'
     fi
     log_info '包管理器安装、本地配置部署不受此授权限制；已安装的组件仍可复用。'
-    case " $MODULES " in
-        *' clash '*)
-            log_info 'Linux 上先启用 Clash，成功后取消 GitHub 加速前缀，安装结束时关闭内核。'
-            log_info '配置缺失、未授权安装或代理连接失败时停止后续安装；macOS 跳过 Clash。'
-            ;;
-    esac
+    print_proxy_config
+    if [[ "$PROXY_MODE" == clash ]]; then
+        log_info 'Linux 上先启用 Clash，成功后取消 GitHub 加速前缀，安装结束时关闭内核。macOS 跳过 Clash。'
+    fi
+    if [[ "$PROXY_MODE" != none ]]; then
+        if [[ "$PROXY_ON_FAILURE" == fail ]]; then
+            log_info '代理未就绪时停止后续安装。'
+        else
+            log_info '代理未就绪时按无代理继续后续安装。'
+        fi
+    fi
     print_dependency_advisories
 }
 
 print_install_summary() {
     local elapsed=$1 index item state completed=0 partial=0 skipped=0 failures=0
-    local retry_modules='' zsh_config_ready=0 git_config_ready=0 clash_failed=0
+    local retry_modules='' zsh_config_ready=0 git_config_ready=0 retry_proxy=0 network_labels=''
     local module executed_modules='' not_run='' issues=0 backups=0 shown_actions action error_tail line
     local shell_changed=0 clash_note='' clash_last_state=''
     for ((index=0; index<MODULE_COUNT; index++)); do
@@ -299,6 +368,9 @@ print_install_summary() {
         not_run="${not_run:+${not_run}、}$(module_label "$module")"
     done
     for ((item=0; item<RESULT_COUNT; item++)); do
+        if [[ "$PROXY_USED_IN_RUN" == 0 && "${RESULT_NETWORK_HINTS[$item]}" == 1 ]]; then
+            network_labels="${network_labels:+${network_labels}、}${RESULT_LABELS[$item]}"
+        fi
         if [[ "${RESULT_MODULES[$item]}" == clash ]]; then
             clash_last_state=${RESULT_STATES[$item]}
             clash_note=${RESULT_DETAILS[$item]}
@@ -328,10 +400,11 @@ print_install_summary() {
         printf '  '
         print_status "$state"
         printf ' %s · %ss\n' "$(module_label "${MODULE_IDS[$index]}")" "${MODULE_TIMES[$index]}"
-        case "$state" in
-            partial|failed) retry_modules="${retry_modules:+$retry_modules,}${MODULE_IDS[$index]}" ;;
-        esac
-        if [[ "${MODULE_IDS[$index]}" == clash && "$state" == failed ]]; then clash_failed=1; fi
+        if [[ "$state" == partial || "$state" == failed ]]; then
+            module=${MODULE_IDS[$index]}
+            if [[ "$module" == proxy || "$module" == clash ]]; then retry_proxy=1; fi
+            [[ "$module" == proxy ]] || retry_modules="${retry_modules:+$retry_modules,}$module"
+        fi
     done
     if [[ -n "$not_run" ]]; then
         printf '\n'
@@ -378,6 +451,17 @@ print_install_summary() {
     if [[ "$clash_last_state" == configured ]]; then
         printf '\nClash：%s\n' "$clash_note"
     fi
+    if [[ "$PROXY_STOP_OMITTED" == 1 ]]; then
+        printf '\n外部代理：已运行 start_cmd，未配置 stop_cmd，已启动的代理保持开启。\n'
+    fi
+    if [[ -n "$network_labels" ]]; then
+        printf '\n本轮未使用代理，以下组件下载失败：%s。\n' "$network_labels"
+        if [[ "${PROXY_MODE:-none}" == clash && "$OS" == linux ]]; then
+            printf '  请检查 Clash 下载源和本地 YAML，再使用下方包含 clash 模块的命令重试。\n'
+        else
+            printf '%s\n' "  可在重试命令中指定 --proxy-mode custom --proxy-start '启动命令' --proxy-stop '关闭命令'。"
+        fi
+    fi
     if [[ "$shell_changed" == 1 ]]; then
         printf '\n默认登录 Shell 已更新，重新登录后生效。\n'
     fi
@@ -394,16 +478,16 @@ print_install_summary() {
             [[ -n "$git_email" ]] || printf '  git config --file %q user.email "you@example.com"\n' "$HOME/.gitconfig.local"
         fi
     fi
-    if [[ -n "$retry_modules" ]]; then
-        if [[ "$clash_failed" == 1 ]]; then
+    if [[ -n "$retry_modules" || "$retry_proxy" == 1 ]]; then
+        if [[ "$retry_proxy" == 1 && ( -n "$not_run" || -z "$retry_modules" ) ]]; then
             retry_modules=${MODULES// /,}
-        elif [[ "$OS" == linux && " $MODULES " == *' clash '* ]]; then
-            retry_modules="clash,$retry_modules"
+        elif [[ "$OS" == linux && "${PROXY_MODE:-none}" == clash && ",$retry_modules," != *,clash,* ]]; then
+            retry_modules="clash${retry_modules:+,$retry_modules}"
         fi
         local config_path=$CONFIG_FILE
         [[ "$config_path" == /* ]] || config_path="$PWD/$config_path"
-        printf '\n处理上述问题后，可按本次选项重试相关模块：\n  bash %q --config %q --modules %q' \
-            "$ROOT_DIR/bootstrap.sh" "$config_path" "$retry_modules"
+        printf '\n处理上述问题后，可按本次选项重试相关模块：\n  bash %q --config %q' "$ROOT_DIR/bootstrap.sh" "$config_path"
+        [[ -z "$retry_modules" ]] || printf ' --modules %q' "$retry_modules"
         case ",$retry_modules," in
             *,tools,*) [[ -z "$TOOLS" ]] || printf ' --tools %q' "${TOOLS// /,}" ;;
         esac
@@ -411,6 +495,15 @@ print_install_summary() {
             *,dotfiles,*) [[ "$DOTFILES_EXPLICIT" == 0 ]] || printf ' --dotfiles %q' "${DOTFILES// /,}" ;;
         esac
         printf ' --conflict %q --mirror-profile %q' "$CONFLICT_POLICY" "$MIRROR_PROFILE"
+        if [[ "${PROXY_MODE:-none}" != none || -n "${CLI_PROXY_MODE:-}${PROXY_URL:-}${PROXY_START_CMD:-}" ]]; then
+            printf ' --proxy-mode %q' "$PROXY_MODE"
+        fi
+        [[ -z "${PROXY_URL:-}" ]] || printf ' --proxy-url %q' "$PROXY_URL"
+        [[ -z "${PROXY_START_CMD:-}" ]] || printf ' --proxy-start %q' "$PROXY_START_CMD"
+        if [[ -n "${PROXY_STOP_CMD:-}" && -n "${PROXY_START_CMD:-}" ]]; then printf ' --proxy-stop %q' "$PROXY_STOP_CMD"; fi
+        if [[ "${PROXY_ON_FAILURE:-continue}" != continue || -n "${CLI_PROXY_ON_FAILURE:-}" ]]; then
+            printf ' --proxy-on-failure %q' "$PROXY_ON_FAILURE"
+        fi
         [[ "$ALLOW_REMOTE" != 1 ]] || printf ' --allow-remote'
         [[ "$INTERACTIVE" != 0 ]] || printf ' --non-interactive'
         printf '\n'
@@ -419,8 +512,10 @@ print_install_summary() {
         printf '\n完整日志：%s\n' "$UI_LOG_FILE"
     fi
     printf '\n'
-    if [[ "$failures" != 0 ]]; then
+    if [[ "${2:-$failures}" != 0 ]]; then
         print_styled '31' '安装存在错误（退出码 1）。'
+    elif [[ "$failures" != 0 ]]; then
+        print_styled '33' '代理未就绪，已按 continue 策略执行后续模块（退出码 0）。'
     elif [[ "$partial" != 0 || "$skipped" != 0 ]]; then
         print_styled '33' '本次无安装错误；请查看未完成项（退出码 0）。'
     else
@@ -442,8 +537,10 @@ main() {
     export XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
     detect_system "$ACTION" || return 1
+    PROXY_SOURCE=none PROXY_ACTIVE=0 PROXY_INHERITED=0 PROXY_USED_IN_RUN=0 PROXY_STOP_OMITTED=0 PROXY_STOP_FAILED=0
+    if [[ "$PROXY_MODE" == none ]]; then detect_inherited_proxy; fi
     local module answer confirm_remote=0 result failed=0 total=0 started module_started first item successful pending errors state elapsed
-    local stop_after_clash=0
+    local stop_after_proxy=0
     local execution_order='clash base homebrew antidote powerlevel10k tools dotfiles shell'
     if [ "$OS" = macos ]; then execution_order='clash homebrew base antidote powerlevel10k tools dotfiles shell'; fi
     case "$ACTION" in
@@ -456,7 +553,10 @@ main() {
         "$OS" "$DISTRO" "$ARCH" "$USER_ID" "$PACKAGE_MANAGER" "$IN_CONTAINER"
     print_install_plan "$execution_order"
     printf '\n'
-    if [[ -z "$MODULES" ]]; then log_info '未选择安装模块，无需执行。'; return 0; fi
+    if [[ -z "$MODULES" && "$PROXY_MODE" == none ]]; then
+        log_info '未选择安装模块，无需执行。'
+        return 0
+    fi
     if [ "$INTERACTIVE" -eq 1 ]; then
         if [[ "$ALLOW_REMOTE" == 0 ]] && modules_may_need_remote; then
             confirm_remote=1
@@ -480,11 +580,17 @@ main() {
     MODULE_COUNT=0
     MODULE_IDS=() MODULE_STATES=() MODULE_TIMES=()
     for module in $MODULES; do total=$((total + 1)); done
+    if [[ "$PROXY_MODE" == env || "$PROXY_MODE" == custom ]]; then
+        execution_order="proxy $execution_order"
+        total=$((total + 1))
+    fi
     started=$SECONDS
     for module in $execution_order; do
-        case " $MODULES " in *" $module "*) ;; *) continue ;; esac
-        # shellcheck source=/dev/null
-        source "$ROOT_DIR/modules/$module.sh"
+        if [[ "$module" != proxy ]]; then
+            case " $MODULES " in *" $module "*) ;; *) continue ;; esac
+            # shellcheck source=/dev/null
+            source "$ROOT_DIR/modules/$module.sh"
+        fi
         CURRENT_MODULE=$module
         first=$RESULT_COUNT
         module_started=$SECONDS
@@ -498,7 +604,11 @@ main() {
             } >&2
         fi
         result=0
-        "module_$module" || result=$?
+        if [[ "$module" == proxy ]]; then
+            setup_external_proxy || result=$?
+        else
+            "module_$module" || result=$?
+        fi
         elapsed=$((SECONDS - module_started))
         successful=0 pending=0 errors=0
         for ((item=first; item<RESULT_COUNT; item++)); do
@@ -510,7 +620,6 @@ main() {
         done
         if [[ "$result" != 0 && "$result" != 2 ]]; then
             state=failed
-            failed=1
             if [[ "$errors" == 0 ]]; then
                 record_result failed "$(module_label "$module")" "执行失败，退出码 ${result}。" '检查上方命令错误，处理后重试该模块。'
             fi
@@ -519,14 +628,23 @@ main() {
         else
             state=complete
         fi
+        if [[ "$state" != complete && ( "$module" == proxy || ( "$module" == clash && "$OS" == linux ) ) ]]; then
+            if [[ "$PROXY_ON_FAILURE" == fail ]]; then
+                state=failed failed=1 stop_after_proxy=1
+            else
+                if [[ "$module" == clash ]]; then
+                    log_warn 'Clash 未就绪，本轮按无代理继续后续模块安装。'
+                else
+                    log_warn '外部代理未就绪，本轮按无代理继续后续模块安装。'
+                fi
+                PROXY_ACTIVE=0
+            fi
+        elif [[ "$state" == failed ]]; then
+            failed=1
+        fi
         MODULE_IDS[$MODULE_COUNT]=$module
         MODULE_STATES[$MODULE_COUNT]=$state
         MODULE_TIMES[$MODULE_COUNT]=$elapsed
-        if [[ "$module" == clash && "$OS" == linux && "$state" != complete ]]; then
-            MODULE_STATES[$MODULE_COUNT]=failed
-            failed=1
-            stop_after_clash=1
-        fi
         if [[ "$UI_PAGED" == 1 ]]; then
             ui_page_end "${MODULE_STATES[$MODULE_COUNT]}" "$elapsed"
         else
@@ -536,22 +654,20 @@ main() {
             } >&2
         fi
         MODULE_COUNT=$((MODULE_COUNT + 1))
-        if [[ "$stop_after_clash" == 1 ]]; then break; fi
+        if [[ "$stop_after_proxy" == 1 ]]; then break; fi
     done
     ui_finish
-    if [[ "$stop_after_clash" == 1 ]]; then
-        log_error 'Clash 尚未就绪，后续模块未执行。修复后重跑，或在配置中关闭 clash。'
+    if [[ "$stop_after_proxy" == 1 ]]; then
+        log_error '代理尚未就绪，on_failure=fail，后续模块未执行。'
     fi
-    if [[ -n "${CLASH_CLEANUP_HOME:-}" ]]; then
-        if ! cleanup_clash; then
-            failed=1
-            for ((item=0; item<MODULE_COUNT; item++)); do
-                [[ "${MODULE_IDS[$item]}" != clash ]] || MODULE_STATES[$item]=failed
-            done
-        fi
+    if ! cleanup_proxy; then
+        failed=1
+        for ((item=0; item<MODULE_COUNT; item++)); do
+            case "${MODULE_IDS[$item]}" in proxy|clash) MODULE_STATES[$item]=failed ;; esac
+        done
     fi
     CURRENT_MODULE=''
-    print_install_summary "$((SECONDS - started))" >&2
+    print_install_summary "$((SECONDS - started))" "$failed" >&2
     return "$failed"
 }
 
@@ -559,7 +675,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     CLASH_CLEANUP_HOME=''
     trap 'status=$?; trap - EXIT; trap "" HUP INT TERM
         ui_cleanup
-        if [[ -n "$CLASH_CLEANUP_HOME" ]] && ! cleanup_clash; then
+        if ! cleanup_proxy; then
             [[ "$status" != 0 ]] || status=1
         fi
         exit "$status"' EXIT

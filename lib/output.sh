@@ -4,6 +4,12 @@ UI_MODE=plain
 UI_PAGED=0 UI_VERBOSE=0 UI_PLAIN=0
 UI_LOG_FILE='' UI_LOG_FILE_EXPLICIT='' UI_LAST_ERROR_TAIL=''
 REMOTE_AUTH_DECIDED=0
+PROXY_ACTIVE=0 PROXY_SOURCE=none PROXY_INHERITED=0 PROXY_ENV_OWNED=0
+PROXY_CUSTOM_STARTED=0 PROXY_STOP_OMITTED=0 PROXY_STOP_FAILED=0 PROXY_USED_IN_RUN=0
+PROXY_SAVED_GITHUB_PROXY='' PROXY_ENV_FILE=''
+PROXY_ORIG_SET=() PROXY_ORIG_VAL=()
+PROXY_ENDPOINT_KEYS='http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY'
+PROXY_ENV_KEYS="$PROXY_ENDPOINT_KEYS no_proxy NO_PROXY"
 
 ui_item_running() { :; }
 ui_run_logged() { shift; "$@"; }
@@ -24,6 +30,7 @@ print_styled() {
 
 module_label() {
     case "$1" in
+        proxy) printf '外部代理' ;;
         clash) printf 'Clash 代理' ;;
         base) printf '基础工具' ;;
         homebrew) printf 'Homebrew' ;;
@@ -63,27 +70,38 @@ reset_results() {
     RESULT_COUNT=0
     RESULT_MODULES=() RESULT_STATES=() RESULT_LABELS=() RESULT_DETAILS=() RESULT_ACTIONS=()
     RESULT_ERROR_TAILS=() UI_LAST_ERROR_TAIL=''
+    RESULT_NETWORK_HINTS=() UI_LAST_NETWORK_FAILURE=0
     CURRENT_MODULE=''
 }
 
 # These records describe actual operations in this run; stdout may carry data.
 record_result() {
+    local detail=$3 action=${4:-} hint='本次未启用代理，可配置 --proxy-mode env 或 custom 后重试。'
     RESULT_MODULES[$RESULT_COUNT]=$CURRENT_MODULE
     RESULT_STATES[$RESULT_COUNT]=$1
     RESULT_LABELS[$RESULT_COUNT]=$2
     RESULT_DETAILS[$RESULT_COUNT]=$3
-    RESULT_ACTIONS[$RESULT_COUNT]=${4:-}
-    if [[ "$1" == failed ]]; then RESULT_ERROR_TAILS[$RESULT_COUNT]=$UI_LAST_ERROR_TAIL; fi
+    RESULT_NETWORK_HINTS[$RESULT_COUNT]=0
+    if [[ "$1" == failed ]]; then
+        RESULT_ERROR_TAILS[$RESULT_COUNT]=$UI_LAST_ERROR_TAIL
+        RESULT_NETWORK_HINTS[$RESULT_COUNT]=$UI_LAST_NETWORK_FAILURE
+        if [[ "$UI_LAST_NETWORK_FAILURE" == 1 && "$PROXY_ACTIVE" == 0 ]]; then
+            [[ "$action" == *--proxy-mode* ]] || action="${action:+$action }$hint"
+            detail="$detail $hint"
+        fi
+    fi
+    RESULT_ACTIONS[$RESULT_COUNT]=$action
+    UI_LAST_NETWORK_FAILURE=0
     RESULT_COUNT=$((RESULT_COUNT + 1))
     if [[ "$UI_PAGED" == 1 ]]; then
-        ui_on_record_result "$1" "$2" "$3"
+        ui_on_record_result "$1" "$2" "$detail"
         return
     fi
-    if [[ -n "$UI_LOG_FILE" ]]; then ui_log_line "$1" "$2：$3"; fi
+    if [[ -n "$UI_LOG_FILE" ]]; then ui_log_line "$1" "$2：$detail"; fi
     {
         printf '  '
         print_status "$1"
-        printf ' %s：%s\n' "$2" "$3"
+        printf ' %s：%s\n' "$2" "$detail"
     } >&2
 }
 

@@ -190,7 +190,7 @@ module_clash() {
     for name in "${!proxy_names[@]}"; do
         export "${proxy_names[$name]}=${proxy_values[$name]}"
     done
-    CLASH_PROXY_ACTIVE=1
+    CLASH_PROXY_ACTIVE=1 PROXY_ACTIVE=1 PROXY_USED_IN_RUN=1 PROXY_SOURCE=clash
     GITHUB_PROXY=''
     record_result configured Clash '代理已就绪；后续 GitHub 下载不再添加加速前缀，安装结束后自动关闭内核。'
 }
@@ -211,6 +211,7 @@ cleanup_clash() {
         fi
     fi
     CLASH_CLEANUP_HOME=''
+    PROXY_ACTIVE=0
     if [[ "${CLASH_PROXY_ACTIVE:-0}" == 1 ]]; then
         unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
         CLASH_PROXY_ACTIVE=0

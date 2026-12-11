@@ -57,7 +57,7 @@ module_antidote() {
             record_result failed Antidote "无法在 $XDG_DATA_HOME/oh-my-devboom 创建临时目录。" '检查目录权限和可用磁盘空间。'
             return 1
         }
-        if ! ui_run_logged '克隆 Antidote' run_git_download git clone --depth 1 --branch "$antidote_version" \
+        if ! GIT_DOWNLOAD_LABEL='克隆 Antidote' run_git_download git clone --depth 1 --branch "$antidote_version" \
             https://github.com/mattmc3/antidote.git "$staging"; then
             rm -rf -- "$staging"
             record_result failed Antidote "下载 $antidote_version 失败或超时，尚未安装插件管理器。" '检查上方 Git 错误、网络和 github_proxy；下载过慢时可调整 git_timeout。'
@@ -82,7 +82,7 @@ module_antidote() {
     result=0
     # Bash 重定向后直接执行 Antidote，避免嵌套 Zsh 重置 SIGTTOU 处理。
     ANTIDOTE_HOME="$XDG_DATA_HOME/oh-my-devboom/plugins" \
-        ui_run_logged '生成 Zsh 插件配置' run_git_download \
+        GIT_DOWNLOAD_LABEL='生成 Zsh 插件配置' run_git_download \
         bash -c 'exec zsh -f "$1/antidote.zsh" bundle < "$2" > "$3"' \
         oh-my-devboom "$antidote_dir" "$plugins" "$staging" || result=$?
     if [[ "$result" != 0 ]]; then

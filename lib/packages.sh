@@ -3,10 +3,10 @@
 run_privileged() {
     local result=0 key sudo_command=(sudo)
     if [[ "$UI_PAGED" == 1 || "$INTERACTIVE" == 0 ]]; then sudo_command+=(-n); fi
-    if [[ "${CLASH_PROXY_ACTIVE:-0}" == 1 ]]; then
+    if [[ "${PROXY_ACTIVE:-0}" == 1 || "${CLASH_PROXY_ACTIVE:-0}" == 1 ]]; then
         sudo_command+=(env)
-        for key in http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY; do
-            sudo_command+=("$key=${!key}")
+        for key in $PROXY_ENV_KEYS; do
+            if [[ -n "${!key+x}" ]]; then sudo_command+=("$key=${!key}"); fi
         done
     fi
     [[ "${#sudo_command[@]}" -gt 0 ]] || return 1

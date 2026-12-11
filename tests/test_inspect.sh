@@ -80,6 +80,14 @@ expect_report_line() {
 for mode in --status --dry-run; do
     run_inspect_fixture "$mode" --modules all --tools all --allow-remote --mirror-profile cn
     [[ ! -e "$INSPECT_MUTATIONS" ]] || { cat "$INSPECT_MUTATIONS" >&2; fail "$mode executed a blocked command"; }
+    run_inspect_fixture "$mode" --modules base --proxy-start 'sudo up' --proxy-stop 'sudo down' \
+        --proxy-url http://example --proxy-on-failure fail
+    expect_report_line '配置' 'proxy=custom'
+    expect_report_line 'mode = custom' 'on_failure = fail'
+    expect_report_line 'url = ' http://example
+    expect_report_line 'start_cmd = ' 'sudo up'
+    expect_report_line 'stop_cmd = ' 'sudo down'
+    [[ ! -e "$INSPECT_MUTATIONS" ]] || fail "$mode ran a proxy command or connectivity probe"
     [[ -z "$(find "$HOME" -mindepth 1 -print)" && ! -e "$XDG_CONFIG_HOME" &&
         ! -e "$XDG_DATA_HOME" && ! -e "$XDG_CACHE_HOME" ]] || fail "$mode created state"
     if grep -Fq '[y/N]' "$report"; then fail "$mode prompted for input"; fi
@@ -153,10 +161,20 @@ printf 'ID=debian\nprintf executed > "$HOME/os-release-executed"\n' > "$OS_RELEA
 run_inspect_fixture --status --modules base
 [[ ! -e "$HOME/os-release-executed" ]] || fail 'Status executed operating system release data'
 printf 'ID=debian\n' > "$OS_RELEASE_FILE"
-run_inspect_fixture --dry-run --modules dotfiles,base,clash --dotfiles git --config "$inspection_config"
+run_inspect_fixture --dry-run --modules dotfiles,base,clash --dotfiles git --config "$inspection_config" --proxy-on-failure fail
 expect_report_line '[将阻止]' config_file
 expect_report_line '[将跳过]' 'Clash 未就绪时后续模块不会执行'
 if grep -Fq '[将安装]' "$report"; then fail 'Blocked Clash allowed downstream installation'; fi
+run_inspect_fixture --dry-run --modules dotfiles,base,clash --dotfiles git --config "$inspection_config"
+expect_report_line '[将跳过]' '后续模块将按无代理继续安装'
+expect_report_line '[将安装]' vim
+unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY
+run_inspect_fixture --dry-run --modules base --proxy-mode env --proxy-on-failure fail
+expect_report_line '[将阻止]' '缺少代理 URL'
+expect_report_line '[将跳过]' '外部代理未就绪时后续模块不会执行'
+run_inspect_fixture --dry-run --modules base --proxy-mode env
+expect_report_line '[将跳过]' '后续模块将按无代理继续安装'
+expect_report_line '[将安装]' vim
 
 rm "$TEST_ROOT/bin/uv" "$TEST_ROOT/bin/brew"
 run_inspect_fixture --dry-run --modules tools --tools uv --non-interactive

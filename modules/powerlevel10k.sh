@@ -83,7 +83,7 @@ module_powerlevel10k() {
         }
         if ! git init -q "$staging" ||
             ! git -C "$staging" remote add origin https://github.com/romkatv/powerlevel10k.git ||
-            ! ui_run_logged '获取 Powerlevel10k' run_git_download git -C "$staging" fetch --depth 1 origin "$theme_commit" ||
+            ! GIT_DOWNLOAD_LABEL='获取 Powerlevel10k' run_git_download git -C "$staging" fetch --depth 1 origin "$theme_commit" ||
             ! git -C "$staging" checkout -q --detach "$theme_commit"; then
             rm -rf -- "$staging"
             record_result failed Powerlevel10k "获取或检出固定提交 ${theme_commit:0:7} 失败。" '检查上方 Git 错误、网络和 github_proxy；下载过慢时可调整 git_timeout。'

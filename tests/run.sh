@@ -5,7 +5,7 @@ TESTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=helpers.sh
 source "$TESTS_DIR/helpers.sh"
 
-DEFAULT_GROUPS=(detection arguments config idempotency packages homebrew remote fzf shell shell_login clash pins inspect ui)
+DEFAULT_GROUPS=(detection arguments config idempotency packages homebrew remote fzf shell shell_login clash proxy pins inspect ui)
 
 run_all=0
 if [[ $# -eq 0 ]]; then
