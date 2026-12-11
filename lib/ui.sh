@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 UI_IN_ALT_SCREEN=0
+UI_MENU_TTY_STATE=''
 UI_ACTIVE_PID='' UI_ACTIVE_STEP_LOG=''
 UI_CURRENT_PAGE=-1
 
@@ -27,8 +28,7 @@ ui_read_dimensions() {
     UI_LINES=$lines UI_COLS=$cols
 }
 
-ui_init() {
-    local log_warn_path
+ui_prepare() {
     ui_read_dimensions
     case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
         *UTF-8*|*utf8*)
@@ -45,45 +45,75 @@ ui_init() {
     if [[ -z "${UI_SLEEP_TICK:-}" ]]; then
         if command sleep 0.05 2>/dev/null; then UI_SLEEP_TICK=0.2; else UI_SLEEP_TICK=1; fi
     fi
-    UI_PAGED=0 UI_MODE=plain UI_LOG_FILE=''
+    UI_PAGED=0 UI_MODE=plain
     if [[ "$UI_VERBOSE" == 1 ]]; then
         UI_MODE=verbose
     elif [[ "$UI_PLAIN" == 0 && -z "${CI:-}" && "${TERM:-dumb}" != dumb &&
         ( -t 2 || "${OH_MY_DEVBOOM_UI_TEST_TTY:-0}" == 1 ) && "$UI_LINES" -ge 16 && "$UI_COLS" -ge 60 ]]; then
         UI_PAGED=1 UI_MODE=paged
     fi
+}
+
+ui_init() {
+    local log_warn_path
+    ui_prepare
+    if [[ "$UI_PAGED" == 0 && "$UI_IN_ALT_SCREEN" == 1 ]]; then
+        ui_leave_screen
+        trap - WINCH
+    fi
+    UI_LOG_FILE=''
     if [[ "$UI_PAGED" == 1 || -n "$UI_LOG_FILE_EXPLICIT" ]]; then
         UI_LOG_FILE=${UI_LOG_FILE_EXPLICIT:-"$XDG_CACHE_HOME/oh-my-devboom/logs/install-$(date +%Y%m%d-%H%M%S).log"}
         [[ "$UI_LOG_FILE" == /* ]] || UI_LOG_FILE="$PWD/$UI_LOG_FILE"
         if ! (umask 077; mkdir -p -- "$(dirname -- "$UI_LOG_FILE")" && : >> "$UI_LOG_FILE") 2>/dev/null; then
             log_warn_path=$UI_LOG_FILE
             UI_LOG_FILE=''
-            if [[ "$UI_PAGED" == 1 ]]; then UI_PAGED=0 UI_MODE=plain; fi
+            if [[ "$UI_PAGED" == 1 ]]; then ui_finish; fi
             printf '  [警告] 无法写入安装日志：%s\n' "$log_warn_path" >&2
         fi
     fi
     ui_setup_pages "$1"
     if [[ "$UI_PAGED" == 1 ]]; then
-        trap 'ui_read_dimensions; ui_render_frame' WINCH
         ui_enter_screen
     fi
 }
 
 ui_enter_screen() {
     if [[ "$UI_IN_ALT_SCREEN" == 0 ]]; then
+        trap 'ui_read_dimensions; ui_render_frame' WINCH
         printf '\033[?1049h\033[?25l' >&2 || :
         UI_IN_ALT_SCREEN=1
     fi
 }
 
+ui_restore_menu_input() {
+    if [[ -n "$UI_MENU_TTY_STATE" ]]; then
+        stty "$UI_MENU_TTY_STATE" || :
+        UI_MENU_TTY_STATE=''
+    fi
+}
+
 ui_leave_screen() {
+    ui_restore_menu_input
     if [[ "$UI_IN_ALT_SCREEN" == 1 ]]; then
         printf '\033[?25h\033[?1049l' >&2 || :
         UI_IN_ALT_SCREEN=0
     fi
 }
 
-ui_suspend() { ui_leave_screen; }
+ui_poll_edit_request() {
+    local answer
+    [[ "${UI_EDIT_AVAILABLE:-0}" == 1 && "$UI_IN_ALT_SCREEN" == 1 && -t 0 ]] || return 1
+    [[ "${UI_EDIT_REQUESTED:-0}" == 0 ]] || return 0
+    if IFS= read -r -t 1 answer && [[ "$answer" == [eE] ]]; then UI_EDIT_REQUESTED=1; fi
+    return 0
+}
+
+ui_suspend() {
+    # Consume a queued edit before handing stdin to a foreground prompt.
+    ui_poll_edit_request || :
+    ui_leave_screen
+}
 
 ui_resume() {
     if [[ "$UI_PAGED" == 1 ]]; then
@@ -120,7 +150,7 @@ ui_cleanup() {
 }
 
 ui_setup_pages() {
-    local module
+    local order=$1 UI_RENDERING=1
     UI_PAGE_IDS=() UI_PAGE_STATES=()
     UI_VIEWPORT_LINES=()
     UI_CURRENT_PAGE=-1 UI_COMPLETED_PAGES=0
@@ -128,11 +158,17 @@ ui_setup_pages() {
     UI_PRIOR_WARN_MODULES=0 UI_PRIOR_SKIPPED_ITEMS=0
     UI_STARTED=$SECONDS
     if [[ "${PROXY_MODE:-none}" == env || "${PROXY_MODE:-none}" == custom ]]; then
-        UI_PAGE_IDS+=(proxy)
-        UI_PAGE_STATES+=(pending)
+        order="proxy $order"
     fi
+    ui_set_remaining_pages "$order"
+}
+
+ui_set_remaining_pages() {
+    local module UI_RENDERING=1
+    UI_PAGE_IDS=("${UI_PAGE_IDS[@]:0:UI_COMPLETED_PAGES}")
+    UI_PAGE_STATES=("${UI_PAGE_STATES[@]:0:UI_COMPLETED_PAGES}")
     for module in $1; do
-        if [[ " $MODULES " == *" $module "* ]]; then
+        if [[ "$module" == proxy || " $MODULES " == *" $module "* ]]; then
             UI_PAGE_IDS+=("$module")
             UI_PAGE_STATES+=(pending)
         fi
@@ -217,6 +253,7 @@ ui_page_end() {
         UI_PRIOR_WARN_MODULES=$((UI_PRIOR_WARN_MODULES + 1))
     fi
     ui_render_frame
+    if ui_poll_edit_request; then return 0; fi
     if [[ ! "$dwell" =~ ^0+([.]0+)?$ ]]; then
         if [[ "$UI_SLEEP_TICK" == 1 && "$dwell" == *.* ]]; then dwell=1; fi
         sleep "$dwell" || :
@@ -251,6 +288,12 @@ ui_viewport_push() {
 ui_log_line() {
     local line
     ui_write_log "$1" "$2"
+    if [[ "$UI_CURRENT_PAGE" -lt 0 ]]; then
+        case "$1" in
+            warn) printf '  [警告] %s\n' "$2" >&2 ;;
+            error) printf '  [错误] %s\n' "$2" >&2 ;;
+        esac
+    fi
     if [[ "$UI_PAGED" == 1 && "$UI_CURRENT_PAGE" -ge 0 ]]; then
         while IFS= read -r line; do ui_viewport_push "[$1] $line"; done <<< "$2"
         ui_render_frame
@@ -265,6 +308,7 @@ ui_fit_width() {
     UI_FITTED=''
     if [[ "$value" != *[![:print:]]* ]]; then
         UI_FITTED=${value:0:limit}
+        UI_FIT_BYTES=${#UI_FITTED}
         return
     fi
     while (( i < ${#value} )); do
@@ -325,6 +369,7 @@ ui_fit_width() {
         i=$((i + length))
         count=$((count + cell))
     done
+    UI_FIT_BYTES=$i
 }
 
 ui_mark() {
@@ -345,9 +390,178 @@ ui_frame_line() {
     rows=$((rows - 1))
 }
 
+ui_menu_wrap() {
+    local LC_ALL=C rest UI_FIT_BYTES
+    ui_sanitize "$1"
+    rest=$UI_SANITIZED
+    while :; do
+        ui_fit_width "$rest" "$width"
+        wrapped+=("$UI_FITTED")
+        (( UI_FIT_BYTES > 0 && UI_FIT_BYTES < ${#rest} )) || break
+        rest=${rest:UI_FIT_BYTES}
+    done
+}
+
+ui_render_menu() {
+    local frame=$'\033[H' rows=$UI_LINES width=$((UI_COLS - 1)) wrapped=()
+    local UI_FITTED UI_SANITIZED i content hint_start start=0 line nav divider=''
+    local hint=${UI_MENU_NOTICE:-${UI_MENU_HINT:-}}
+    (( width > 0 )) || width=1
+    if [[ "$UI_MENU_VIEW" == list ]]; then
+        content=${#UI_MENU_LINES[@]}
+    else
+        for ((i=0; i<${#UI_MENU_LINES[@]}; i++)); do
+            ui_menu_wrap "${UI_MENU_LINES[i]}"
+        done
+        content=${#wrapped[@]}
+    fi
+    hint_start=${#wrapped[@]}
+    [[ -z "$hint" ]] || ui_menu_wrap "$hint"
+    # Three header rows and a footer. Text input needs room for the echoed Return.
+    UI_MENU_HEIGHT=$((rows - 4 - (${#wrapped[@]} - hint_start)))
+    if [[ "$UI_MENU_VIEW" == text ]]; then UI_MENU_HEIGHT=$((UI_MENU_HEIGHT - 1)); fi
+    if (( UI_MENU_HEIGHT < 1 || width < 8 )); then
+        UI_MENU_HEIGHT=0
+        ui_frame_line '请放大终端以查看完整菜单'
+        printf '%s\033[J' "${frame%$'\r\n'}" >&2 || :
+        return
+    fi
+    if [[ "$UI_MENU_VIEW" == list ]]; then
+        UI_MENU_LAST=$((content - 1))
+    else
+        UI_MENU_LAST=$((content - UI_MENU_HEIGHT))
+    fi
+    (( UI_MENU_LAST >= 0 )) || UI_MENU_LAST=0
+    (( UI_MENU_CURSOR <= UI_MENU_LAST )) || UI_MENU_CURSOR=$UI_MENU_LAST
+    if [[ "$UI_MENU_VIEW" == list ]]; then
+        start=$((UI_MENU_CURSOR / UI_MENU_HEIGHT * UI_MENU_HEIGHT))
+        nav="↑↓ 移动  ·  ←→ 翻页    $((UI_MENU_CURSOR + 1))/$content"
+    else
+        start=$UI_MENU_CURSOR
+        nav='↑↓ 滚动  ·  ←→ 翻页  ·  回车返回'
+        if (( content > UI_MENU_HEIGHT )); then
+            nav+="    $((start + 1))–$((start + UI_MENU_HEIGHT))/$content"
+        fi
+    fi
+    ui_frame_line 'oh-my-devboom · 开发环境初始化'
+    ui_sanitize "$UI_MENU_TITLE"
+    ui_frame_line $'\033[1;36m'"$UI_SANITIZED"
+    for ((i=0; i<width; i++)); do divider+=$UI_HORIZONTAL; done
+    ui_frame_line "$divider"
+    for ((i=start; i<start+UI_MENU_HEIGHT; i++)); do
+        line=''
+        if (( i < content )); then
+            if [[ "$UI_MENU_VIEW" == list ]]; then
+                ui_sanitize "${UI_MENU_LINES[i]}"
+                if (( i == UI_MENU_CURSOR )); then line=$'\033[7m> '"$UI_SANITIZED"
+                else line="  $UI_SANITIZED"; fi
+            else
+                line=${wrapped[i]}
+            fi
+        fi
+        ui_frame_line "$line"
+    done
+    for ((i=hint_start; i<${#wrapped[@]}; i++)); do ui_frame_line "${wrapped[i]}"; done
+    if [[ "$UI_MENU_VIEW" == text ]]; then
+        printf '%s\033[J输入 › \033[?25h' "$frame" >&2 || :
+    else
+        ui_frame_line "$nav"
+        printf '%s\033[J' "${frame%$'\r\n'}" >&2 || :
+    fi
+}
+
+ui_read_menu_key() {
+    local LC_ALL=C byte sequence status
+    UI_MENU_KEY=''
+    status=0
+    IFS= read -r -n 1 byte || status=$?
+    (( status <= 128 )) || return 0
+    (( status == 0 )) || return 1
+    case "$byte" in
+        ''|$'\r') UI_MENU_KEY=enter ;;
+        ' ') UI_MENU_KEY=space ;;
+        $'\004') return 1 ;;
+        $'\033')
+            # CSI and SS3 cursor keys. Limit the wait for a lone or incomplete Escape.
+            IFS= read -r -n 1 -t 1 byte || return 0
+            [[ "$byte" != $'\004' ]] || return 1
+            [[ "$byte" == '[' || "$byte" == O ]] || return 0
+            sequence=''
+            while IFS= read -r -n 1 -t 1 byte; do
+                [[ "$byte" != $'\004' ]] || return 1
+                sequence+=$byte
+                [[ "$byte" != [@-~] ]] || break
+                [[ -n "$byte" && ${#sequence} -lt 32 ]] || return 0
+            done
+            case "$sequence" in
+                A) UI_MENU_KEY=up ;; B) UI_MENU_KEY=down ;;
+                C|6~) UI_MENU_KEY=next ;; D|5~) UI_MENU_KEY=previous ;;
+                H|1~|7~) UI_MENU_KEY=home ;; F|4~|8~) UI_MENU_KEY=end ;;
+            esac
+            ;;
+        [![:cntrl:]]) UI_MENU_KEY=unmapped ;;
+    esac
+    return 0
+}
+
+ui_menu_read() {
+    local UI_MENU_VIEW=${1:-list} UI_MENU_HEIGHT=0 UI_MENU_LAST=0 UI_MENU_NOTICE='' status=0
+    ui_enter_screen
+    UI_MENU_TTY_STATE=$(stty -g) || return 1
+    # Keep ISIG enabled for Ctrl-C. Restore cooked input before foreground prompts.
+    if ! stty -icanon -echo min 1 time 0; then ui_restore_menu_input; return 1; fi
+    while :; do
+        ui_render_frame
+        if ! ui_read_menu_key; then status=1; break; fi
+        (( UI_MENU_HEIGHT > 0 )) || continue
+        if [[ "$UI_MENU_VIEW" == list && "$UI_MENU_KEY" == unmapped ]]; then
+            UI_MENU_NOTICE='请用方向键和空格操作，回车返回选择。'
+            continue
+        fi
+        if [[ -n "$UI_MENU_NOTICE" && -n "$UI_MENU_KEY" ]]; then
+            UI_MENU_NOTICE=''
+            [[ "$UI_MENU_KEY" != enter ]] || continue
+        fi
+        case "$UI_MENU_KEY" in
+            up) UI_MENU_CURSOR=$((UI_MENU_CURSOR - 1)) ;;
+            down) UI_MENU_CURSOR=$((UI_MENU_CURSOR + 1)) ;;
+            previous) UI_MENU_CURSOR=$((UI_MENU_CURSOR - UI_MENU_HEIGHT)) ;;
+            next) UI_MENU_CURSOR=$((UI_MENU_CURSOR + UI_MENU_HEIGHT)) ;;
+            home) UI_MENU_CURSOR=0 ;;
+            end) UI_MENU_CURSOR=$UI_MENU_LAST ;;
+            enter) break ;;
+            space) if [[ "$UI_MENU_VIEW" == list ]]; then break; fi ;;
+        esac
+        (( UI_MENU_CURSOR >= 0 )) || UI_MENU_CURSOR=0
+        (( UI_MENU_CURSOR <= UI_MENU_LAST )) || UI_MENU_CURSOR=$UI_MENU_LAST
+    done
+    ui_restore_menu_input
+    return "$status"
+}
+
+ui_menu_details() {
+    local UI_MENU_CURSOR=0 UI_MENU_HINT=''
+    ui_menu_read details
+}
+
+ui_menu_text() {
+    local UI_MENU_VIEW=text UI_MENU_CURSOR=0 UI_MENU_HEIGHT=0 UI_MENU_LAST=0 status
+    ui_enter_screen
+    ui_render_frame
+    while :; do
+        status=0
+        IFS= read -r UI_MENU_ANSWER || status=$?
+        (( status > 128 )) || break
+    done
+    printf '\033[?25l' >&2 || :
+    return "$status"
+}
+
 ui_render_frame() {
-    [[ "$UI_IN_ALT_SCREEN" == 1 && "$UI_CURRENT_PAGE" -ge 0 && "${UI_RENDERING:-0}" == 0 ]] || return 0
+    [[ "$UI_IN_ALT_SCREEN" == 1 && "${UI_RENDERING:-0}" == 0 ]] || return 0
     local UI_RENDERING=1 UI_FITTED UI_MARK UI_MARK_COLOR UI_SANITIZED
+    if [[ -n "${UI_MENU_VIEW:-}" ]]; then ui_render_menu; return; fi
+    [[ "$UI_CURRENT_PAGE" -ge 0 ]] || return 0
     local frame=$'\033[H' rows=$UI_LINES width=$((UI_COLS - 1)) height=$((UI_LINES - 13)) output_height=5
     local esc=$'\033' reset=$'\033[0m' dim=$'\033[2m' red=$'\033[31m' yellow=$'\033[33m'
     local module=${UI_PAGE_IDS[$UI_CURRENT_PAGE]} page_state=${UI_PAGE_STATES[$UI_CURRENT_PAGE]}
@@ -450,7 +664,13 @@ ui_render_frame() {
     if (( failed > 0 )); then line="$red$line$reset"; fi
     ui_frame_line "总进度 [$progress] $percent% ($UI_COMPLETED_PAGES/$UI_PAGE_TOTAL 阶段) · $line · 跳过 $skipped"
     ui_sanitize "$UI_LOG_FILE"
-    ui_frame_line "${dim}日志 $UI_SANITIZED"
+    line="日志 $UI_SANITIZED"
+    if [[ "${UI_EDIT_REQUESTED:-0}" == 1 ]]; then
+        line="已请求调整，等待当前阶段结束 · $line"
+    elif [[ "${UI_EDIT_AVAILABLE:-0}" == 1 && -t 0 ]]; then
+        line=$'\033[1;36m'"e + 回车：本阶段结束后调整计划$reset · $dim$line"
+    fi
+    ui_frame_line "$dim$line"
     printf '%s\033[J' "${frame%$'\r\n'}" >&2 || :
 }
 

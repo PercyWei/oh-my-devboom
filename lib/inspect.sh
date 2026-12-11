@@ -114,7 +114,7 @@ inspect_remote() {
     PLAN_REMOTE=1
     if [[ "$ALLOW_REMOTE" == 1 ]]; then
         inspect_line plan_install "$1" "$2"
-    elif [[ "$INTERACTIVE" == 1 ]]; then
+    elif [[ "$INTERACTIVE" == 1 && "$REMOTE_AUTH_DECIDED" == 0 ]]; then
         inspect_line plan_prompt "$1" "确认上游下载后：$2"
     else
         PLAN_REMOTE=0
@@ -645,8 +645,8 @@ inspect_clash() {
         detail=$install_reason
     elif [[ "$state" != ready && "$ARCH" != x86_64 && "$ARCH" != aarch64 ]]; then
         detail="Gitee 安装包不支持当前架构：$ARCH"
-    elif [[ "$state" != ready && "$ALLOW_REMOTE" == 0 && "$INTERACTIVE" == 0 ]]; then
-        detail='clashctl 尚未就绪，非交互模式未授权直接上游下载。'
+    elif [[ "$state" != ready && "$ALLOW_REMOTE" == 0 && ( "$INTERACTIVE" == 0 || "$REMOTE_AUTH_DECIDED" == 1 ) ]]; then
+        detail='clashctl 尚未就绪，本次未授权直接上游下载。'
     else
         for cmd in curl tar gzip unzip sha256sum shuf od timeout; do
             have "$cmd" || missing_deps="${missing_deps:+$missing_deps }$cmd"

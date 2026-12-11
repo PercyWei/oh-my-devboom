@@ -15,6 +15,8 @@ source "$ROOT_DIR/lib/proxy.sh"
 source "$ROOT_DIR/lib/inspect.sh"
 # shellcheck source=/dev/null
 source "$ROOT_DIR/lib/ui.sh"
+# shellcheck source=/dev/null
+source "$ROOT_DIR/lib/plan_editor.sh"
 
 usage() {
     cat <<'EOF'
@@ -24,7 +26,7 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
 
   --config FILE     Installation settings (default: config/default.conf)
   --modules LIST    Override modules: clash,base,homebrew,antidote,powerlevel10k,tools,dotfiles,shell
-                    Comma-separated names, or all.
+                    Comma-separated names, all, or none.
   --tools LIST      Override tools: uv,fzf,rg,bat,eza,tree,zoxide,zellij,nvtop,jq,yq,fd,gh,
                     modelscope-hub,huggingface-hub (automatically include uv).
                     Comma-separated names, or all. Requires the tools module.
@@ -37,6 +39,7 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
   --plain           Use line-oriented installation progress
   --log-file FILE   Write the installation log to FILE
   --non-interactive Run without prompts; required for installs with non-terminal stdin
+  --skip-remote     Skip steps that require upstream download authorization
   --allow-remote    Authorize direct upstream downloads and execution:
                     clashctl and its Mihomo/yq components;
                     Homebrew/uv installers and personal Linuxbrew;
@@ -48,6 +51,7 @@ Set up a personal development environment on Linux or macOS (Bash 3.2+).
   --conflict POLICY Override config conflicts: skip or backup before copying
   --mirror-profile PROFILE  Override mirror profile: direct or cn
   --proxy-mode MODE Select none (default), env, custom or Linux-managed clash
+  --clash-config FILE  Set the absolute path to the local Clash YAML
   --proxy-url URL   Set the proxy URL (http, https, socks5 or socks5h)
   --proxy-start CMD Start an existing proxy with Bash (implies custom)
   --proxy-stop CMD  Stop the custom proxy on exit (optional)
@@ -64,8 +68,9 @@ Examples:
   ./bootstrap.sh --non-interactive --modules dotfiles --dotfiles homebrew,huggingface-hub --conflict backup
 
 Command-line options override the selected config regardless of argument order.
-Interactive runs show the installation plan and ask for confirmation.
-When needed, the same prompt also authorizes or skips direct upstream downloads.
+In the full-screen plan, use the arrow keys to move, Space to toggle a
+selection, and Enter to confirm or open the selected action. During
+installation, type e and press Enter to edit the remaining stages.
 Status and dry-run work with non-terminal stdin without --non-interactive.
 EOF
 }
@@ -84,8 +89,8 @@ EOF
 }
 
 parse_args() {
-    local modules_override='' tools_override='' dotfiles_override='' conflict_override='' remote_override=0
-    local mirror_override='' inspect_action='' dotfiles_explicit=0
+    local modules_override='' tools_override='' dotfiles_override='' conflict_override='' remote_override=''
+    local mirror_override='' inspect_action='' dotfiles_explicit=0 clash_config_override=''
     local proxy_url_override='' proxy_start_override='' proxy_stop_override='' legacy_clash=0
     CLI_PROXY_MODE='' CLI_PROXY_ON_FAILURE=''
     CONFIG_FILE="$ROOT_DIR/config/default.conf"
@@ -95,7 +100,7 @@ parse_args() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --config|--modules|--tools|--dotfiles|--conflict|--mirror-profile|--log-file|\
-            --proxy-mode|--proxy-url|--proxy-start|--proxy-stop|--proxy-on-failure)
+            --proxy-mode|--proxy-url|--proxy-start|--proxy-stop|--proxy-on-failure|--clash-config)
                 if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == --* ]]; then
                     log_error "$1 requires a value"; return 1
                 fi
@@ -103,12 +108,21 @@ parse_args() {
                     --config) CONFIG_FILE=$2 ;;
                     --log-file) UI_LOG_FILE_EXPLICIT=$2 ;;
                     --proxy-mode) CLI_PROXY_MODE=$2 ;;
+                    --clash-config)
+                        if [[ "$2" != /* ]]; then log_error '--clash-config requires an absolute path'; return 1; fi
+                        clash_config_override=$2
+                        ;;
                     --proxy-url) proxy_url_override=$2 ;;
                     --proxy-start) proxy_start_override=$2 ;;
                     --proxy-stop) proxy_stop_override=$2 ;;
                     --proxy-on-failure) CLI_PROXY_ON_FAILURE=$2 ;;
                     --modules|--tools|--dotfiles)
                         local item values=$2 choices
+                        if [[ "$1" == --modules && "$values" == none ]]; then
+                            modules_override=none
+                            shift 2
+                            continue
+                        fi
                         case "$1" in
                             --modules) choices=$AVAILABLE_MODULES ;;
                             --tools) choices=$AVAILABLE_TOOLS ;;
@@ -146,6 +160,7 @@ parse_args() {
                 ;;
             --non-interactive) INTERACTIVE=0; shift ;;
             --allow-remote) remote_override=1; shift ;;
+            --skip-remote) remote_override=0; shift ;;
             -v|--verbose) UI_VERBOSE=1; shift ;;
             --plain) UI_PLAIN=1; shift ;;
             --status|--dry-run)
@@ -173,7 +188,8 @@ parse_args() {
                 ;;
         esac
     fi
-    [[ -z "$modules_override" ]] || MODULES=$modules_override
+    if [[ "$modules_override" == none ]]; then MODULES=''
+    elif [[ -n "$modules_override" ]]; then MODULES=$modules_override; fi
     [[ -z "$tools_override" ]] || TOOLS=$tools_override
     if [[ -n "$dotfiles_override" ]]; then
         case " $MODULES " in
@@ -183,16 +199,12 @@ parse_args() {
     fi
     [[ -z "$conflict_override" ]] || CONFLICT_POLICY=$conflict_override
     [[ -z "$mirror_override" ]] || MIRROR_PROFILE=$mirror_override
-    [[ "$remote_override" == 0 ]] || ALLOW_REMOTE=1
-    case " $TOOLS " in
-        *' modelscope-hub '*|*' huggingface-hub '*)
-            local ordered_tools=uv tool
-            for tool in $TOOLS; do
-                [[ "$tool" == uv ]] || ordered_tools="$ordered_tools $tool"
-            done
-            TOOLS=$ordered_tools
-            ;;
-    esac
+    [[ -z "$clash_config_override" ]] || CLASH_CONFIG_FILE=$clash_config_override
+    if [[ -n "$remote_override" ]]; then
+        ALLOW_REMOTE=$remote_override
+        REMOTE_AUTH_DECIDED=1
+    fi
+    normalize_hub_tools
     if [[ -n "$proxy_url_override" ]]; then set_proxy_setting url "$proxy_url_override" --proxy-url || return 1; fi
     if [[ -n "$CLI_PROXY_ON_FAILURE" ]]; then
         set_proxy_setting on_failure "$CLI_PROXY_ON_FAILURE" --proxy-on-failure || return 1
@@ -241,7 +253,7 @@ modules_may_install_homebrew() {
 }
 
 modules_may_need_remote() {
-    local tool
+    local tool MODULES=${1-$MODULES}
     case " $MODULES " in
         *' antidote '*|*' powerlevel10k '*) return 0 ;;
     esac
@@ -329,8 +341,10 @@ print_install_plan() {
     fi
     if [[ "$ALLOW_REMOTE" == 1 ]]; then
         log_info '上述内容：已授权直接下载并执行或加载。'
+    elif [[ "$REMOTE_AUTH_DECIDED" == 1 ]]; then
+        log_info '上述内容：本次跳过需要授权的上游下载。'
     elif [[ "$INTERACTIVE" == 1 ]]; then
-        log_info '上述内容：未预先授权；可在开始前统一授权或跳过上游下载。'
+        log_info '上述内容：未预先授权；可在确认计划时统一授权或跳过上游下载。'
     else
         log_info '上述内容：未授权，将跳过对应的直接下载安装步骤。'
     fi
@@ -347,6 +361,96 @@ print_install_plan() {
         fi
     fi
     print_dependency_advisories
+}
+
+# The editor works on the effective configuration in this shell. The caller
+# retains the last confirmed selection while reviewing a mid-install edit.
+confirm_install_plan() {
+    local order=$1 runtime=$2 answer module selected line notice='' draft_remote=$ALLOW_REMOTE
+    local action focus=apply shown_proxy=$PROXY_MODE apply cancel i UI_MENU_CURSOR=0 actions=()
+    if [[ "$UI_PAGED" == 0 ]]; then
+        if [[ "$ALLOW_REMOTE" == 0 && "$REMOTE_AUTH_DECIDED" == 0 ]] && modules_may_need_remote; then
+            printf '继续安装并授权上游下载？[y/s/N]（s 跳过上游下载） '
+            IFS= read -r answer || return 1
+            case "$answer" in
+                y|Y|yes|YES) ALLOW_REMOTE=1 ;;
+                s|S|skip|SKIP) ;;
+                *) return 1 ;;
+            esac
+        else
+            printf '按以上配置继续安装？[y/N] '
+            IFS= read -r answer || return 1
+            case "$answer" in y|Y|yes|YES) ;; *) return 1 ;; esac
+        fi
+        REMOTE_AUTH_DECIDED=1
+        return 0
+    fi
+
+    if [[ "$runtime" == 1 ]]; then
+        apply='应用后续计划' cancel='放弃修改，继续原计划'
+        edit_install_plan "$order" "$runtime" || return 1
+    else
+        apply='开始安装' cancel='取消安装'
+    fi
+    while :; do
+        if [[ "$runtime" == 0 && "$PROXY_MODE" != "$shown_proxy" ]]; then
+            PROXY_ACTIVE=0 PROXY_SOURCE=none PROXY_INHERITED=0 PROXY_USED_IN_RUN=0
+            detect_inherited_proxy
+            shown_proxy=$PROXY_MODE
+        fi
+        selected=''
+        for module in $order; do
+            if [[ " $MODULES " == *" $module "* ]]; then selected="${selected:+$selected }$module"; fi
+        done
+        if [[ "$runtime" == 1 ]]; then UI_MENU_TITLE='确认后续安装计划'
+        else UI_MENU_TITLE="确认安装计划 · $DISTRO / $ARCH · $PACKAGE_MANAGER"; fi
+        actions=(apply)
+        UI_MENU_LINES=("$apply")
+        if modules_may_need_remote "$selected"; then
+            actions+=(remote)
+            if [[ "$draft_remote" == 1 ]]; then
+                UI_MENU_LINES+=('[x] 授权上游下载')
+            else
+                UI_MENU_LINES+=('[ ] 授权上游下载（本次跳过需要授权的步骤）')
+            fi
+        fi
+        actions+=(edit details cancel)
+        UI_MENU_LINES+=('调整安装选项…')
+        if [[ "$PROXY_MODE" == custom ]]; then UI_MENU_LINES+=('查看完整计划与代理命令…')
+        else UI_MENU_LINES+=('查看完整计划…'); fi
+        UI_MENU_LINES+=("$cancel")
+        for module in $order; do
+            actions+=("$module")
+            plan_add_module_row "$module" "$runtime"
+        done
+        # Toggling a module can add or remove the authorization row above it.
+        for ((i=0; i<${#actions[@]}; i++)); do
+            if [[ "${actions[i]}" == "$focus" ]]; then UI_MENU_CURSOR=$i; break; fi
+        done
+        UI_MENU_HINT=${notice:-'空格 勾选 · 回车 确认计划或执行所选操作'}
+        ui_menu_read || return 1
+        action=${actions[UI_MENU_CURSOR]}
+        focus=$action notice=''
+        case "$UI_MENU_KEY:$action" in
+            enter:edit)
+                edit_install_plan "$order" "$runtime" || return 1
+                focus=apply
+                ;;
+            enter:details)
+                UI_MENU_TITLE='安装计划详情'
+                UI_MENU_LINES=("环境  $OS / $DISTRO / $ARCH · uid=$USER_ID · $PACKAGE_MANAGER · 容器=$IN_CONTAINER"
+                               "模块  ${selected:-未选择}")
+                while IFS= read -r line; do UI_MENU_LINES+=("$line"); done \
+                    < <(UI_PAGED=0 ALLOW_REMOTE=$draft_remote REMOTE_AUTH_DECIDED=1 print_install_plan "$order" 2>&1)
+                ui_menu_details || return 1
+                ;;
+            enter:cancel) return 1 ;;
+            enter:*) ALLOW_REMOTE=$draft_remote REMOTE_AUTH_DECIDED=1; return 0 ;;
+            space:remote) draft_remote=$((1 - draft_remote)) ;;
+            space:apply|space:edit|space:details|space:cancel) ;;
+            space:*) plan_toggle_module "$action" "$runtime" || return 1 ;;
+        esac
+    done
 }
 
 print_install_summary() {
@@ -479,8 +583,11 @@ print_install_summary() {
         fi
     fi
     if [[ -n "$retry_modules" || "$retry_proxy" == 1 ]]; then
+        # Bash 3.2 needs the C locale for round-trippable %q output of UTF-8 paths.
+        local LC_ALL=C
         if [[ "$retry_proxy" == 1 && ( -n "$not_run" || -z "$retry_modules" ) ]]; then
             retry_modules=${MODULES// /,}
+            retry_modules=${retry_modules:-none}
         elif [[ "$OS" == linux && "${PROXY_MODE:-none}" == clash && ",$retry_modules," != *,clash,* ]]; then
             retry_modules="clash${retry_modules:+,$retry_modules}"
         fi
@@ -498,13 +605,17 @@ print_install_summary() {
         if [[ "${PROXY_MODE:-none}" != none || -n "${CLI_PROXY_MODE:-}${PROXY_URL:-}${PROXY_START_CMD:-}" ]]; then
             printf ' --proxy-mode %q' "$PROXY_MODE"
         fi
+        if [[ "${PROXY_MODE:-none}" == clash && -n "${CLASH_CONFIG_FILE:-}" ]]; then
+            printf ' --clash-config %q' "$CLASH_CONFIG_FILE"
+        fi
         [[ -z "${PROXY_URL:-}" ]] || printf ' --proxy-url %q' "$PROXY_URL"
         [[ -z "${PROXY_START_CMD:-}" ]] || printf ' --proxy-start %q' "$PROXY_START_CMD"
         if [[ -n "${PROXY_STOP_CMD:-}" && -n "${PROXY_START_CMD:-}" ]]; then printf ' --proxy-stop %q' "$PROXY_STOP_CMD"; fi
         if [[ "${PROXY_ON_FAILURE:-continue}" != continue || -n "${CLI_PROXY_ON_FAILURE:-}" ]]; then
             printf ' --proxy-on-failure %q' "$PROXY_ON_FAILURE"
         fi
-        [[ "$ALLOW_REMOTE" != 1 ]] || printf ' --allow-remote'
+        if [[ "$ALLOW_REMOTE" == 1 ]]; then printf ' --allow-remote'
+        elif [[ "$REMOTE_AUTH_DECIDED" == 1 ]]; then printf ' --skip-remote'; fi
         [[ "$INTERACTIVE" != 0 ]] || printf ' --non-interactive'
         printf '\n'
     fi
@@ -539,7 +650,7 @@ main() {
     detect_system "$ACTION" || return 1
     PROXY_SOURCE=none PROXY_ACTIVE=0 PROXY_INHERITED=0 PROXY_USED_IN_RUN=0 PROXY_STOP_OMITTED=0 PROXY_STOP_FAILED=0
     if [[ "$PROXY_MODE" == none ]]; then detect_inherited_proxy; fi
-    local module answer confirm_remote=0 result failed=0 total=0 started module_started first item successful pending errors state elapsed
+    local module result failed=0 total=0 started module_started first item successful pending errors state elapsed
     local stop_after_proxy=0
     local execution_order='clash base homebrew antidote powerlevel10k tools dotfiles shell'
     if [ "$OS" = macos ]; then execution_order='clash homebrew base antidote powerlevel10k tools dotfiles shell'; fi
@@ -547,32 +658,36 @@ main() {
         status) run_status_report "$execution_order"; return $? ;;
         dry-run) run_dry_run_report "$execution_order"; return $? ;;
     esac
-    printf '\n'
-    print_styled '1;36' 'oh-my-devboom'
-    printf '\n开发环境初始化\n\n环境    %s / %s / %s · uid=%s · 包管理器=%s · 容器=%s\n' \
-        "$OS" "$DISTRO" "$ARCH" "$USER_ID" "$PACKAGE_MANAGER" "$IN_CONTAINER"
-    print_install_plan "$execution_order"
-    printf '\n'
-    if [[ -z "$MODULES" && "$PROXY_MODE" == none ]]; then
-        log_info '未选择安装模块，无需执行。'
-        return 0
-    fi
-    if [ "$INTERACTIVE" -eq 1 ]; then
-        if [[ "$ALLOW_REMOTE" == 0 ]] && modules_may_need_remote; then
-            confirm_remote=1
-            printf '继续安装并授权上游下载？[y/s/N]（s 跳过上游下载） '
-        else
-            printf '按以上配置继续安装？[y/N] '
+    local initial_proxy_mode=$PROXY_MODE remaining_order
+    local UI_EDIT_AVAILABLE=0 UI_EDIT_REQUESTED=0
+    if [[ "$INTERACTIVE" == 1 ]]; then ui_prepare; fi
+    if [[ "$UI_PAGED" == 0 ]]; then
+        printf '\n'
+        print_styled '1;36' 'oh-my-devboom'
+        printf '\n开发环境初始化\n\n环境    %s / %s / %s · uid=%s · 包管理器=%s · 容器=%s\n' \
+            "$OS" "$DISTRO" "$ARCH" "$USER_ID" "$PACKAGE_MANAGER" "$IN_CONTAINER"
+        print_install_plan "$execution_order"
+        printf '\n'
+        if [[ -z "$MODULES" && "$PROXY_MODE" == none ]]; then
+            log_info '未选择安装模块，无需执行。'
+            return 0
         fi
-        IFS= read -r answer || answer=''
-        case "$confirm_remote:$answer" in
-            1:y|1:Y|1:yes|1:YES) ALLOW_REMOTE=1 ;;
-            1:s|1:S|1:skip|1:SKIP|0:y|0:Y|0:yes|0:YES) ;;
-            *) log_info '已取消安装。'; return 0 ;;
-        esac
-        REMOTE_AUTH_DECIDED=1
+    fi
+    if [[ "$INTERACTIVE" == 1 ]]; then
+        if ! confirm_install_plan "$execution_order" 0; then
+            ui_finish
+            log_info '已取消安装。'
+            return 0
+        fi
+        if [[ -z "$MODULES" && "$PROXY_MODE" == none ]]; then
+            ui_finish
+            log_info '未选择安装模块，无需执行。'
+            return 0
+        fi
+        if [[ "$PROXY_MODE" != "$initial_proxy_mode" ]]; then CLI_PROXY_MODE=$PROXY_MODE; fi
         if [[ "$USER_ID" != 0 && "$HAS_SUDO" == 1 ]] && modules_may_need_sudo; then
-            sudo -v || log_warn '未能预先验证 sudo，继续安装。'
+            ui_suspend
+            sudo -v || UI_PAGED=0 log_warn '未能预先验证 sudo，继续安装。'
         fi
     fi
     reset_results
@@ -590,6 +705,15 @@ main() {
             case " $MODULES " in *" $module "*) ;; *) continue ;; esac
             # shellcheck source=/dev/null
             source "$ROOT_DIR/modules/$module.sh"
+        fi
+        remaining_order=${execution_order#*"$module"}
+        remaining_order=${remaining_order# }
+        # External proxy setup precedes the fixed module order and owns the network for this run.
+        if [[ "$module" == proxy ]]; then remaining_order=${remaining_order#clash }; fi
+        if [[ "$UI_PAGED" == 1 && "$INTERACTIVE" == 1 && -n "$remaining_order" ]]; then
+            UI_EDIT_AVAILABLE=1
+        else
+            UI_EDIT_AVAILABLE=0
         fi
         CURRENT_MODULE=$module
         first=$RESULT_COUNT
@@ -655,6 +779,16 @@ main() {
         fi
         MODULE_COUNT=$((MODULE_COUNT + 1))
         if [[ "$stop_after_proxy" == 1 ]]; then break; fi
+        if [[ "$UI_EDIT_REQUESTED" == 1 ]]; then
+            UI_EDIT_AVAILABLE=0 UI_EDIT_REQUESTED=0
+            local saved_modules=$MODULES saved_tools=$TOOLS saved_dotfiles=$DOTFILES saved_explicit=$DOTFILES_EXPLICIT
+            if confirm_install_plan "$remaining_order" 1; then
+                ui_set_remaining_pages "$remaining_order"
+                ui_write_log plan "已确认后续计划 · modules=$MODULES tools=$TOOLS dotfiles=$DOTFILES allow_remote=$ALLOW_REMOTE"
+            else
+                MODULES=$saved_modules TOOLS=$saved_tools DOTFILES=$saved_dotfiles DOTFILES_EXPLICIT=$saved_explicit
+            fi
+        fi
     done
     ui_finish
     if [[ "$stop_after_proxy" == 1 ]]; then

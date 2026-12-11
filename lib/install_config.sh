@@ -4,6 +4,18 @@ AVAILABLE_MODULES='clash base homebrew antidote powerlevel10k tools dotfiles she
 AVAILABLE_TOOLS='uv fzf rg bat eza tree zoxide zellij nvtop jq yq fd gh modelscope-hub huggingface-hub'
 AVAILABLE_DOTFILES='zshrc zshenv git homebrew uv clash eza bat fd zellij huggingface-hub fzf zoxide antidote powerlevel10k'
 
+normalize_hub_tools() {
+    local ordered=uv tool
+    case " $TOOLS " in
+        *' modelscope-hub '*|*' huggingface-hub '*)
+            for tool in $TOOLS; do
+                [[ "$tool" == uv ]] || ordered="$ordered $tool"
+            done
+            TOOLS=$ordered
+            ;;
+    esac
+}
+
 set_proxy_setting() {
     local key=$1 value=$2 location=$3
     case "$key" in
